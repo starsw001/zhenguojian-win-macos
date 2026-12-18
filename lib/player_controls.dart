@@ -214,6 +214,13 @@ class _PlayerControlsState extends State<PlayerControls> {
   @override
   Widget build(BuildContext context) {
     final state = widget.player.state;
+    final viewPadding = MediaQuery.viewPaddingOf(context);
+    final horizontalSystemInset = viewPadding.left > viewPadding.right
+        ? viewPadding.left
+        : viewPadding.right;
+    final horizontalGestureInset = (horizontalSystemInset + 12)
+        .clamp(20.0, 72.0)
+        .toDouble();
     final duration = state.duration.inMilliseconds / 1000;
     final position = state.position.inMilliseconds / 1000;
     final buffered = state.buffer.inMilliseconds / 1000;
@@ -236,6 +243,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                   swipeEnabled: widget.swipeEnabled,
                   width: constraints.maxWidth,
                   height: constraints.maxHeight,
+                  horizontalEdgeInset: horizontalGestureInset,
                 );
               },
               onPointerMove: widget.interactions.pointerMove,
@@ -762,9 +770,7 @@ class _PlayerControlsState extends State<PlayerControls> {
           key: const ValueKey('player-subtitles'),
           tooltip: '字幕',
           icon: Icons.subtitles_rounded,
-          onPressed: widget.enabled
-              ? () => _panel(widget.onSubtitles)
-              : null,
+          onPressed: widget.enabled ? () => _panel(widget.onSubtitles) : null,
         ),
       ],
       if (showPush) _lanPushTool(const ValueKey('fullscreen-lan-push')),
@@ -1005,53 +1011,140 @@ class _PlayerControlsState extends State<PlayerControls> {
         final icon = value < 0.33
             ? Icons.brightness_low_rounded
             : value < 0.66
-                ? Icons.brightness_medium_rounded
-                : Icons.brightness_high_rounded;
+            ? Icons.brightness_medium_rounded
+            : Icons.brightness_high_rounded;
         return IgnorePointer(
-          child: Center(
-            child: Container(
-              width: 120,
-              padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 16),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: .75),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white.withValues(alpha: .15), width: 1),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: .4),
-                    blurRadius: 18,
-                    spreadRadius: 2,
+          child: SafeArea(
+            minimum: const EdgeInsets.all(16),
+            child: Center(
+              child: Container(
+                width: 120,
+                padding: const EdgeInsets.symmetric(
+                  vertical: 18,
+                  horizontal: 16,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .75),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .15),
+                    width: 1,
                   ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(icon, color: Colors.white, size: 36),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: 70,
-                    height: 6,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: LinearProgressIndicator(
-                        value: value,
-                        backgroundColor: Colors.white24,
-                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: .4),
+                      blurRadius: 18,
+                      spreadRadius: 2,
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, color: Colors.white, size: 36),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: 70,
+                      height: 6,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                          value: value,
+                          backgroundColor: Colors.white24,
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                            Colors.white,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    '亮度 $percent%',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
+                    const SizedBox(height: 12),
+                    Text(
+                      '亮度 $percent%',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                      ),
                     ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      if (hud.type == SwipeAction.seek) {
+        final duration = widget.player.state.duration.inMilliseconds / 1000;
+        final target = duration * hud.value.clamp(0.0, 1.0);
+        final forward = hud.delta >= 0;
+        return IgnorePointer(
+          child: SafeArea(
+            minimum: const EdgeInsets.all(16),
+            child: Center(
+              child: Container(
+                width: 220,
+                padding: const EdgeInsets.symmetric(
+                  vertical: 16,
+                  horizontal: 18,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .78),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .15),
                   ),
-                ],
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: .4),
+                      blurRadius: 18,
+                      spreadRadius: 2,
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          forward
+                              ? Icons.fast_forward_rounded
+                              : Icons.fast_rewind_rounded,
+                          color: Colors.white,
+                          size: 30,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${forward ? '+' : '-'}${formatPosition(hud.delta.abs())}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      value: hud.value.clamp(0.0, 1.0),
+                      backgroundColor: Colors.white24,
+                      valueColor: const AlwaysStoppedAnimation<Color>(
+                        Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '${formatPosition(target)} / ${formatPosition(duration)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

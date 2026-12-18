@@ -4,22 +4,43 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge.dart';
 import 'local_store.dart';
+import 'piguo_browser.dart';
 
-const piguoBrowserUserAgent =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
+bool piguoAccessOrigin(Uri? uri) => piguoBrowserOrigin(uri);
 
-bool piguoAccessOrigin(Uri? uri) =>
-    uri != null &&
-    uri.scheme == 'https' &&
-    const {'ptt.red', 'www.ptt.red'}.contains(uri.host) &&
-    (!uri.hasPort || uri.port == 443) &&
-    uri.userInfo.isEmpty;
+bool piguoAccessFailure(String message) {
+  final lower = message.toLowerCase();
+  return lower.contains('cloudflare') ||
+      lower.contains('浏览器验证') ||
+      lower.contains('状态码403') ||
+      lower.contains('http 403');
+}
+
+final _piguoAccessCookieNames = RegExp(
+  r'^(?:cf_clearance|__cf_bm|_cfuvid|cf_chl_|_chg_waf_)',
+);
+
+String? piguoAccessCookiePair(String name, String value, {String? domain}) {
+  final normalizedDomain = (domain ?? 'ptt.red')
+      .trim()
+      .toLowerCase()
+      .replaceFirst(RegExp(r'^\.+'), '');
+  if (name.isEmpty ||
+      name.length > 128 ||
+      !_piguoAccessCookieNames.hasMatch(name) ||
+      value.isEmpty ||
+      value.length > 8192 ||
+      name.contains(RegExp(r'[=;\s\x00]')) ||
+      value.contains(RegExp(r'[;\r\n\x00]')) ||
+      (normalizedDomain != 'ptt.red' &&
+          !normalizedDomain.endsWith('.ptt.red'))) {
+    return null;
+  }
+  return '$name=$value';
+}
 
 Future<bool> openPiguoAccess(
   BuildContext context, {
@@ -49,10 +70,7 @@ class PiguoAccessScreen extends StatefulWidget {
 
 class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
   static final _origin = WebUri('https://ptt.red/');
-  static final _catalog = WebUri('https://ptt.red/p/66/c/67');
-  static final _cookieNames = RegExp(
-    r'^(?:cf_clearance|__cf_bm|_cfuvid|cf_chl_)',
-  );
+  static final _catalog = WebUri('https://ptt.red/p/66?page=1');
 
   InAppWebViewController? _controller;
   WebViewEnvironment? _environment;
@@ -77,31 +95,18 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
   Future<void> _initialize() async {
     try {
       if (!_allowed) throw AppFailure('当前用户无权访问皮果，请返回重新操作');
+      await PiguoBrowserSession.instance.prepareInteractive();
       final status = await widget.repository.sourceAccount('piguo', 'status');
       if (!mounted) return;
       _connected = status['authenticated'] == true;
       _notice = status['message'] as String? ?? '';
       if (Platform.isWindows) {
-        if (await WebViewEnvironment.getAvailableVersion() == null) {
+        try {
+          _environment = await PiguoBrowserSession.instance.environment();
+        } on PiguoBrowserFailure catch (error) {
           _missingRuntime = true;
-          throw AppFailure(
-            '缺少 Microsoft Edge WebView2 Runtime，无法显示皮果原站验证页。请安装微软官方运行时后重试；软件不会自动安装组件。',
-          );
+          throw AppFailure(error.message);
         }
-        final support = await getApplicationSupportDirectory();
-        final folder = Directory(path.join(support.path, 'webviews', 'piguo'));
-        if (await FileSystemEntity.isLink(folder.path)) {
-          throw AppFailure('皮果网页验证目录不能是链接');
-        }
-        await folder.create(recursive: true);
-        final environment = await WebViewEnvironment.create(
-          settings: WebViewEnvironmentSettings(userDataFolder: folder.path),
-        );
-        if (!mounted || !_allowed) {
-          await environment.dispose();
-          return;
-        }
-        _environment = environment;
       }
       if (mounted && _allowed) setState(() => _ready = true);
     } catch (error) {
@@ -109,15 +114,59 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
     }
   }
 
-  @override
-  void dispose() {
-    final environment = _environment;
-    if (environment != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(environment.dispose());
-      });
+  Future<List<String>> _verifiedCookies(
+    InAppWebViewController controller,
+  ) async {
+    final manager = CookieManager.instance(
+      webViewEnvironment: Platform.isWindows ? _environment : null,
+    );
+    final urls = <String>{_origin.toString(), _catalog.toString()};
+    final current = await controller.getUrl();
+    if (piguoAccessOrigin(current)) urls.add(current.toString());
+    final verified = <String, String>{};
+    for (var attempt = 0; attempt < 8; attempt++) {
+      for (final url in urls) {
+        try {
+          final cookies = await manager.getCookies(
+            url: WebUri(url),
+            webViewController: Platform.isWindows ? null : controller,
+          );
+          for (final cookie in cookies) {
+            final pair = piguoAccessCookiePair(
+              cookie.name,
+              cookie.value,
+              domain: cookie.domain,
+            );
+            if (pair != null) verified[cookie.name] = pair;
+          }
+        } catch (_) {}
+      }
+      if (Platform.isWindows) {
+        try {
+          final result = await controller.callDevToolsProtocolMethod(
+            methodName: 'Network.getCookies',
+            parameters: {'urls': urls.toList(growable: false)},
+          );
+          final cookies = result is Map ? result['cookies'] : null;
+          if (cookies is List) {
+            for (final value in cookies.whereType<Map>()) {
+              final name = '${value['name'] ?? ''}';
+              final pair = piguoAccessCookiePair(
+                name,
+                '${value['value'] ?? ''}',
+                domain: '${value['domain'] ?? ''}',
+              );
+              if (pair != null) verified[name] = pair;
+            }
+          }
+        } catch (_) {}
+      }
+      if (verified.containsKey('cf_clearance')) break;
+      if (attempt < 7) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
     }
-    super.dispose();
+    return verified.values.toList(growable: false);
   }
 
   Future<void> _connect() async {
@@ -136,36 +185,63 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
         source: '''
 (() => JSON.stringify({
   title: document.title || '',
-  challenge: /just a moment|security verification/i.test(document.title || '') ||
-    !!document.querySelector('#challenge-error-text, form[action*="challenge"]'),
-  cards: document.querySelectorAll('#videos a[href]').length
+  url: location.href,
+  html: document.documentElement ? document.documentElement.outerHTML : '',
+  challenge: (() => {
+    const marker = document.querySelector('#challenge-error-text, form[action*="challenge"]');
+    return /just a moment|security verification|attention required/i.test(document.title || '') ||
+      !!(marker && marker.getClientRects().length);
+  })(),
+  cards: document.querySelectorAll('a[href]').length,
+  userAgent: navigator.userAgent || '',
+  clientHints: navigator.userAgentData ? {
+    brands: navigator.userAgentData.brands || [],
+    mobile: navigator.userAgentData.mobile === true,
+    platform: navigator.userAgentData.platform || ''
+  } : null
 }))()
 ''',
       );
       final page = raw is String ? jsonDecode(raw) : raw;
-      if (page is! Map || page['challenge'] == true) {
+      if (page is! Map ||
+          page['challenge'] == true ||
+          (page['cards'] is! num || (page['cards'] as num) <= 0)) {
         throw AppFailure('皮果原站验证尚未完成，请在下方页面手动完成后重试');
       }
-      final manager = CookieManager.instance(
-        webViewEnvironment: Platform.isWindows ? _environment : null,
-      );
-      final cookies = await manager.getCookies(
-        url: _origin,
-        webViewController: controller,
-      );
-      final verified = cookies
-          .where((cookie) => _cookieNames.hasMatch(cookie.name))
-          .map((cookie) => '${cookie.name}=${cookie.value}')
-          .toList(growable: false);
+      final verified = await _verifiedCookies(controller);
       if (!verified.any((cookie) => cookie.startsWith('cf_clearance='))) {
-        throw AppFailure('皮果原站尚未生成有效验证状态，请等待页面完整打开后重试');
+        throw AppFailure('皮果作品目录已经打开，但验证状态仍在写入，请等待几秒后重试');
       }
+      final userAgent = '${page['userAgent'] ?? ''}'.trim();
+      if (userAgent.isEmpty) {
+        throw AppFailure('无法读取皮果验证页的浏览器信息，请刷新后重试');
+      }
+      final clientHints = page['clientHints'];
+      final brands = clientHints is Map ? clientHints['brands'] : null;
+      final secChUa = brands is List
+          ? brands
+                .whereType<Map>()
+                .map(
+                  (brand) =>
+                      '"${brand['brand'] ?? ''}";v="${brand['version'] ?? ''}"',
+                )
+                .where((value) => !value.startsWith('"";'))
+                .join(', ')
+          : '';
       final status = await widget.repository.sourceAccount(
         'piguo',
         'connect',
         session: {
           'cookie': verified.join('; '),
-          'userAgent': piguoBrowserUserAgent,
+          'userAgent': userAgent,
+          if (secChUa.isNotEmpty) 'secChUa': secChUa,
+          if (clientHints is Map)
+            'secChUaMobile': clientHints['mobile'] == true ? '?1' : '?0',
+          if (clientHints is Map &&
+              '${clientHints['platform'] ?? ''}'.trim().isNotEmpty)
+            'secChUaPlatform': '"${clientHints['platform']}"',
+          'browserUrl': '${page['url'] ?? ''}',
+          'browserHtml': '${page['html'] ?? ''}',
         },
       );
       if (!mounted || !_allowed) return;
@@ -224,8 +300,8 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
                 const SizedBox(height: 6),
                 Text(
                   Platform.isWindows
-                      ? '软件不读取系统 Chrome/Edge 会话，只接收本窗口的 Cloudflare 验证 Cookie；Windows 使用当前用户 DPAPI 加密保存在 app-data。'
-                      : '软件不读取系统浏览器会话，只接收本窗口的 Cloudflare 验证 Cookie；当前平台仅在本次运行内存中交给核心。',
+                      ? '软件不读取系统 Chrome/Edge 会话，只接收本窗口的原站验证状态；Windows 使用当前用户 DPAPI 加密保存在 app-data。'
+                      : '软件不读取系统浏览器会话，只接收本窗口的原站验证状态；当前平台仅在本次运行内存中交给核心。',
                 ),
                 const Text('不会代答验证码、不会绕过安全验证，也不会在此窗口启动播放或下载。'),
                 if (_notice.isNotEmpty) Text(_notice),
@@ -277,7 +353,6 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
                     webViewEnvironment: _environment,
                     initialUrlRequest: URLRequest(url: _catalog),
                     initialSettings: InAppWebViewSettings(
-                      userAgent: piguoBrowserUserAgent,
                       incognito: false,
                       isInspectable: false,
                       useShouldOverrideUrlLoading: true,

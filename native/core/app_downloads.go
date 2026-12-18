@@ -120,6 +120,9 @@ func newNativeDownloads(engine *nativeEngine) *nativeDownloads {
 	manager.sourceConcurrency = settings.DownloadSourceConcurrency
 	manager.resolve = func(ctx context.Context, job nativeDownloadJob) (providerMedia, error) {
 		if job.hongguoPlaybackSession != "" {
+			if media, ok := engine.piguoDownloadFromPlayback(job); ok {
+				return media, nil
+			}
 			if media, ok, err := engine.hongguoDownloadFromPlayback(ctx, job); ok || err != nil {
 				return media, err
 			}
@@ -154,6 +157,24 @@ func newNativeDownloads(engine *nativeEngine) *nativeDownloads {
 		}
 	}
 	return manager
+}
+
+func (engine *nativeEngine) piguoDownloadFromPlayback(job nativeDownloadJob) (providerMedia, bool) {
+	if job.Drama.Source != sourcePiguo || job.hongguoPlaybackSession == "" {
+		return providerMedia{}, false
+	}
+	engine.mu.Lock()
+	choice, ok := engine.playbacks[job.hongguoPlaybackSession]
+	engine.mu.Unlock()
+	if !ok || choice.source != sourcePiguo || choice.dramaID != job.Drama.ID || choice.episodeIndex != job.Index ||
+		choice.index < 0 || choice.index >= len(choice.media) {
+		return providerMedia{}, false
+	}
+	media := choice.media[choice.index]
+	if !isProviderHTTPMediaURL(media.URL) {
+		return providerMedia{}, false
+	}
+	return media, true
 }
 
 // load 从本地文件恢复下载任务与任务状态。
@@ -319,7 +340,7 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 	}
 	preferredKey, preferredEpisode := "", 0
 	var activeChoice nativePlaybackChoice
-	if input.Session != "" && (input.PreferredRoute > 0 || input.Drama.Source == sourceHongguo) {
+	if input.Session != "" && (input.PreferredRoute > 0 || input.Drama.Source == sourceHongguo || input.Drama.Source == sourcePiguo) {
 		manager.engine.mu.Lock()
 		choice, ok := manager.engine.playbacks[input.Session]
 		manager.engine.mu.Unlock()
@@ -370,6 +391,9 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 			} else {
 				routeKey, preferred = "", 0
 			}
+		} else if input.Drama.Source == sourcePiguo && input.Session != "" && activeChoice.source == sourcePiguo &&
+			activeChoice.dramaID == input.Drama.ID && activeChoice.episodeIndex == entry.Index {
+			session = input.Session
 		}
 		if existing := manager.jobs[id]; existing != nil {
 			if input.Force {

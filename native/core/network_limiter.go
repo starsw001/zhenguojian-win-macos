@@ -197,6 +197,9 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 
 // observe 记录请求Limiter。
 func (limiter *requestLimiter) observe(request *http.Request, response *http.Response) {
+	if wuguoCookieHandshakeResponse(request, response) {
+		return
+	}
 	if response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusTooManyRequests && !strings.EqualFold(response.Header.Get("Cf-Mitigated"), "challenge") {
 		return
 	}

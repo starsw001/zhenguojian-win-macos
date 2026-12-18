@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -18,18 +20,42 @@ func DataDirectory(root string) (string, error) {
 
 // NoLinks 拒绝路径及其现有父目录中的链接。
 func NoLinks(path string) error {
+	return noLinks(path, func(path string) bool { return systemManagedLink(runtime.GOOS, path) })
+}
+
+func noLinks(path string, allowed func(string) bool) error {
 	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if err == nil && info.Mode()&os.ModeSymlink != 0 && (allowed == nil || !allowed(path)) {
 			return errors.New("软件数据目录不能包含链接")
 		}
 		if filepath.Dir(path) == path {
 			return nil
 		}
 	}
+}
+
+func systemManagedLink(goos, path string) bool {
+	clean := filepath.ToSlash(filepath.Clean(path))
+	if goos == "ios" {
+		return clean == "/var"
+	}
+	if goos != "android" {
+		return false
+	}
+	if clean == "/data/data" {
+		return true
+	}
+	for _, prefix := range []string{"/data/user/", "/data/user_de/"} {
+		if value, found := strings.CutPrefix(clean, prefix); found && !strings.Contains(value, "/") {
+			_, err := strconv.ParseUint(value, 10, 31)
+			return err == nil
+		}
+	}
+	return false
 }
 
 // EnsureDirectory 在拒绝链接后创建数据目录，不回退到共享目录。

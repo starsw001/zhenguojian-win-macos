@@ -9,15 +9,17 @@ import 'package:media_kit/media_kit.dart';
 import 'app_layout.dart';
 import 'widgets.dart';
 
-enum SwipeAction { none, brightness, episode }
+enum SwipeAction { none, brightness, episode, seek }
 
 class GestureHudState {
   const GestureHudState({
     this.type = SwipeAction.none,
     this.value = 0.0,
+    this.delta = 0.0,
   });
   final SwipeAction type;
   final double value; // 0.0 ~ 1.0
+  final double delta;
 }
 
 class PlayerInteractions extends ChangeNotifier {
@@ -33,12 +35,14 @@ class PlayerInteractions extends ChangeNotifier {
     _playing = player.stream.playing.listen((playing) {
       if (!playing) cancel();
     });
-    AppDevice.getBrightness().then((val) {
-      if (!_disposed) {
-        _brightness = val;
-        notifyListeners();
-      }
-    }).catchError((_) {});
+    AppDevice.getBrightness()
+        .then((val) {
+          if (!_disposed) {
+            _brightness = val;
+            notifyListeners();
+          }
+        })
+        .catchError((_) {});
   }
 
   final Player player;
@@ -58,7 +62,10 @@ class PlayerInteractions extends ChangeNotifier {
   Offset? _lastPosition;
   Duration _started = Duration.zero;
   double _swipeThreshold = 70;
+  double _horizontalThreshold = 40;
+  double _horizontalEdgeInset = 20;
   bool _swipeEnabled = false;
+  bool _seekOriginAllowed = false;
   bool _moved = false;
   bool _held = false;
   bool _boosting = false;
@@ -72,6 +79,8 @@ class PlayerInteractions extends ChangeNotifier {
   GestureHudState _hudState = const GestureHudState();
   double _brightness = 0.5;
   double _initialBrightness = 0.5;
+  Duration _initialSeekPosition = Duration.zero;
+  Duration? _swipeSeekTarget;
   double _viewWidth = 0.0;
   double _viewHeight = 0.0;
   Timer? _hudTimer;
@@ -90,6 +99,7 @@ class PlayerInteractions extends ChangeNotifier {
   void dismissBrightnessHud() {
     _scheduleDismissHud();
   }
+
   String get feedback => _feedback;
   bool get boosting => _boosting;
   bool get suppressTap => DateTime.now().isBefore(_ignoreTapUntil);
@@ -165,6 +175,8 @@ class PlayerInteractions extends ChangeNotifier {
     _pointer = null;
     _origin = null;
     _lastPosition = null;
+    _swipeSeekTarget = null;
+    _swipeAction = SwipeAction.none;
     _endHold(silent: true);
     hint('');
   }
@@ -174,6 +186,7 @@ class PlayerInteractions extends ChangeNotifier {
     required bool swipeEnabled,
     double width = 0.0,
     required double height,
+    double horizontalEdgeInset = 20.0,
   }) {
     _pointers.add(event.pointer);
     if (_pointers.length != 1 || _cancelUntilRelease) {
@@ -184,28 +197,36 @@ class PlayerInteractions extends ChangeNotifier {
     _pointer = event.pointer;
     _origin = _lastPosition = event.localPosition;
     _started = event.timeStamp;
-    _swipeEnabled = swipeEnabled && event.kind == PointerDeviceKind.touch;
+    _swipeEnabled =
+        swipeEnabled &&
+        (event.kind == PointerDeviceKind.touch ||
+            event.kind == PointerDeviceKind.stylus ||
+            event.kind == PointerDeviceKind.invertedStylus);
     _swipeThreshold = math.max(30, math.min(80, height * .08));
+    _horizontalThreshold = math.max(24, math.min(72, width * .06));
+    _horizontalEdgeInset = horizontalEdgeInset.clamp(
+      0.0,
+      math.max(0.0, width * .2),
+    );
     _viewWidth = width;
     _viewHeight = height;
     _moved = _held = false;
     _swipeAction = SwipeAction.none;
+    _initialBrightness = _brightness;
+    _initialSeekPosition = player.state.position;
+    _swipeSeekTarget = null;
+    _seekOriginAllowed =
+        event.localPosition.dx >= _horizontalEdgeInset &&
+        event.localPosition.dx <= width - _horizontalEdgeInset;
 
-    if (_swipeEnabled && width > 0) {
-      // 判定触摸落点：
-      // 左侧 35% 区域 -> 呼出并拉动红果风格亮度条
-      // 其余区域 -> 刷剧切集，绝对不调节音量
-      if (event.localPosition.dx < width * 0.35) {
-        _swipeAction = SwipeAction.brightness;
-        AppDevice.getBrightness().then((val) {
-          if (_pointer == event.pointer) {
-            _initialBrightness = _brightness = val;
-            _showHud(SwipeAction.brightness, _brightness);
-          }
-        });
-      } else {
-        _swipeAction = SwipeAction.episode;
-      }
+    if (_swipeEnabled && width > 0 && event.localPosition.dx < width * 0.35) {
+      AppDevice.getBrightness()
+          .then((val) {
+            if (_pointer == event.pointer && _swipeAction == SwipeAction.none) {
+              _initialBrightness = _brightness = val;
+            }
+          })
+          .catchError((_) {});
     }
     _beginHold();
   }
@@ -218,9 +239,46 @@ class PlayerInteractions extends ChangeNotifier {
       _moved = true;
       _endHold();
     }
-    if (!_swipeEnabled || !_moved || _viewHeight <= 0) return;
+    if (!_swipeEnabled || !_moved || _viewHeight <= 0 || _viewWidth <= 0) {
+      return;
+    }
 
-    final dy = _origin!.dy - event.localPosition.dy; // 向上滑动为增加，向下滑动为减少
+    final dx = event.localPosition.dx - _origin!.dx;
+    final dy = _origin!.dy - event.localPosition.dy;
+    if (_swipeAction == SwipeAction.none) {
+      if (_seekOriginAllowed && dx.abs() > dy.abs() * 1.2) {
+        _swipeAction = SwipeAction.seek;
+      } else if (dy.abs() > dx.abs() * 1.2) {
+        _swipeAction = _origin!.dx < _viewWidth * 0.35
+            ? SwipeAction.brightness
+            : SwipeAction.episode;
+      } else {
+        return;
+      }
+    }
+
+    if (_swipeAction == SwipeAction.seek) {
+      final duration = player.state.duration;
+      if (duration <= Duration.zero) return;
+      final window = math.min(
+        duration.inMilliseconds,
+        const Duration(minutes: 10).inMilliseconds,
+      );
+      final delta = (dx / _viewWidth * window).round();
+      final target = (_initialSeekPosition.inMilliseconds + delta)
+          .clamp(0, duration.inMilliseconds)
+          .toInt();
+      _swipeSeekTarget = Duration(milliseconds: target);
+      _showHud(
+        SwipeAction.seek,
+        target / duration.inMilliseconds,
+        delta:
+            (target - _initialSeekPosition.inMilliseconds) /
+            Duration.millisecondsPerSecond,
+      );
+      return;
+    }
+
     final deltaRatio = dy / (_viewHeight * 0.6);
 
     if (_swipeAction == SwipeAction.brightness) {
@@ -239,9 +297,26 @@ class PlayerInteractions extends ChangeNotifier {
     }
     if (_pointer != event.pointer || _origin == null) return;
     final delta = (_lastPosition ?? event.localPosition) - _origin!;
-    final isVertical = delta.dy.abs() >= _swipeThreshold && delta.dy.abs() > delta.dx.abs() * 1.5;
+    final isVertical =
+        delta.dy.abs() >= _swipeThreshold &&
+        delta.dy.abs() > delta.dx.abs() * 1.5;
+    final isHorizontal =
+        delta.dx.abs() >= _horizontalThreshold &&
+        delta.dx.abs() > delta.dy.abs() * 1.2;
 
-    if (_swipeAction == SwipeAction.episode &&
+    if (_swipeAction == SwipeAction.seek &&
+        _swipeEnabled &&
+        !_held &&
+        _moved &&
+        isHorizontal &&
+        _swipeSeekTarget != null) {
+      if (available()) {
+        unawaited((onSeek ?? player.seek)(_swipeSeekTarget!));
+      }
+      _scheduleDismissHud();
+    } else if (_swipeAction == SwipeAction.seek) {
+      _scheduleDismissHud();
+    } else if (_swipeAction == SwipeAction.episode &&
         _swipeEnabled &&
         !_held &&
         _moved &&
@@ -257,6 +332,8 @@ class PlayerInteractions extends ChangeNotifier {
     }
     _pointer = null;
     _origin = null;
+    _swipeSeekTarget = null;
+    _swipeAction = SwipeAction.none;
     _endHold();
   }
 
@@ -267,10 +344,10 @@ class PlayerInteractions extends ChangeNotifier {
     if (_pointers.isEmpty) _cancelUntilRelease = false;
   }
 
-  void _showHud(SwipeAction action, double value) {
+  void _showHud(SwipeAction action, double value, {double delta = 0.0}) {
     if (_disposed) return;
     _hudTimer?.cancel();
-    _hudState = GestureHudState(type: action, value: value);
+    _hudState = GestureHudState(type: action, value: value, delta: delta);
     notifyListeners();
   }
 

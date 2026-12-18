@@ -22,6 +22,7 @@ import 'download_collections.dart';
 import 'resource_settings.dart';
 import 'program_storage.dart';
 import 'cache_settings.dart';
+import 'piguo_browser.dart';
 
 typedef _NativeRequest = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _DartRequest = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -289,6 +290,38 @@ class NativeRepository extends AppRepository {
   final _readOwner = DateTime.now().microsecondsSinceEpoch.toString();
   int _readSequence = 0;
   final _activeReads = <String, int>{};
+
+  Future<Map<String, dynamic>> _piguoBrowserFields(Uri url) async {
+    _authorize('piguo');
+    if (background) {
+      throw AppFailure('皮果浏览器会话需在前台软件中使用');
+    }
+    final epoch = access?.profileEpoch;
+    try {
+      final document = await PiguoBrowserSession.instance.fetch(url);
+      _authorize('piguo');
+      if (epoch != access?.profileEpoch) {
+        throw AppFailure('用户已切换，请重新操作');
+      }
+      return document.toNative();
+    } on PiguoBrowserFailure catch (error) {
+      throw AppFailure(error.message);
+    }
+  }
+
+  Future<void> _addPiguoDownloadBrowserFields(
+    Map<String, dynamic> request,
+    DramaDetail detail,
+    List<Episode> episodes,
+  ) async {
+    if (detail.drama.source != 'piguo') return;
+    for (final episode in episodes) {
+      final url = piguoEpisodeBrowserUri(episode.raw);
+      if (url == null) continue;
+      request.addAll(await _piguoBrowserFields(url));
+      return;
+    }
+  }
 
   void scheduleSourceAddressRefresh() {
     final store = access;
@@ -636,6 +669,29 @@ class NativeRepository extends AppRepository {
   }) async {
     _authorize(source);
     if (drama != null && drama.source != source) throw AppFailure('站源与剧集不匹配');
+    if (source == 'piguo' &&
+        (operation == 'check' || operation == 'checkCatalog')) {
+      if (background) throw AppFailure('皮果浏览器目录检测需在前台软件中使用');
+      final watch = Stopwatch()..start();
+      final page = await catalog('piguo', page: 1, force: true);
+      if (page.items.isEmpty) throw AppFailure('皮果浏览器目录没有返回作品');
+      return saveSourceHealth('piguo', {
+        'networkMode': 'browser',
+        'checkedAt': DateTime.now().toUtc().toIso8601String(),
+        'state': 'catalogOnly',
+        'sample': '内置浏览器目录 ${page.items.length} 部',
+        'steps': [
+          {
+            'name': '入口与目录',
+            'state': 'ok',
+            'message': '内置浏览器已解析 ${page.items.length} 部作品',
+            'host': 'ptt.red',
+            'httpStatus': 200,
+            'elapsedMs': watch.elapsedMilliseconds,
+          },
+        ],
+      });
+    }
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
     if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
@@ -947,16 +1003,25 @@ class NativeRepository extends AppRepository {
     String query = '',
     String category = '',
     bool force = false,
-  }) async => CatalogPage.fromJson(
-    await _read('catalog-$source', {
+  }) async {
+    final request = <String, dynamic>{
       'action': 'catalog',
       'source': source,
       'page': page,
       'query': query,
       'category': category,
       'force': force,
-    }),
-  );
+    };
+    if (source == 'piguo') {
+      request.addAll(
+        await _piguoBrowserFields(
+          piguoCatalogBrowserUri(page: page, query: query, category: category),
+        ),
+      );
+    }
+    return CatalogPage.fromJson(await _read('catalog-$source', request));
+  }
+
   @override
   Future<CatalogPage> cached(String source, {String category = ''}) async =>
       CatalogPage.fromJson(
@@ -969,6 +1034,30 @@ class NativeRepository extends AppRepository {
   @override
   Future<String> cover(Drama drama, {bool force = false}) async {
     final epoch = access?.profileEpoch;
+    if (drama.source == 'piguo') {
+      _authorize('piguo');
+      if (background) throw AppFailure('皮果浏览器海报需在前台软件中加载');
+      final address = Uri.tryParse(drama.cover);
+      if (!piguoBrowserOrigin(address)) throw AppFailure('皮果海报地址无效');
+      try {
+        final asset = await PiguoBrowserSession.instance.fetchAsset(
+          address!,
+          force: force,
+        );
+        _authorize('piguo');
+        if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
+        if (Platform.isWindows && asset.kind == 'avif') {
+          return await _coverDecoder.convert(
+            asset.path,
+            () async => {'path': asset.path, 'input': asset.path, 'avif': true},
+            force: force,
+          );
+        }
+        return asset.path;
+      } on PiguoBrowserFailure catch (error) {
+        throw AppFailure(error.message);
+      }
+    }
     final result = await _call({
       'action': 'cover',
       'drama': drama.toJson(),
@@ -991,24 +1080,42 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<DramaDetail> detail(Drama drama) async => DramaDetail.fromJson(
-    await _call({'action': 'detail', 'drama': drama.toJson()}),
-  );
+  Future<DramaDetail> detail(Drama drama) async {
+    final request = <String, dynamic>{
+      'action': 'detail',
+      'drama': drama.toJson(),
+    };
+    if (drama.source == 'piguo') {
+      request.addAll(
+        await _piguoBrowserFields(piguoDetailBrowserUri(drama.sourceId)),
+      );
+    }
+    return DramaDetail.fromJson(await _call(request));
+  }
+
   @override
   Future<PlaybackPlan> resolve(
     Drama drama,
     Episode episode, {
     int quality = 0,
-  }) async => PlaybackPlan.fromJson(
-    await _call({
+  }) async {
+    final request = <String, dynamic>{
       'action': 'resolve',
       'drama': drama.toJson(),
       'chapter': episode.raw,
       'index': episode.number,
       'quality': quality,
       'sequence': ++_playbackSequence,
-    }),
-  );
+    };
+    final browserUrl = drama.source == 'piguo'
+        ? piguoEpisodeBrowserUri(episode.raw)
+        : null;
+    if (browserUrl != null) {
+      request.addAll(await _piguoBrowserFields(browserUrl));
+    }
+    return PlaybackPlan.fromJson(await _call(request));
+  }
+
   @override
   Future<PlaybackPlan> fallback(PlaybackPlan current) async =>
       PlaybackPlan.fromJson(
@@ -1053,18 +1160,22 @@ class NativeRepository extends AppRepository {
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
     if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-    final result = await _call({
+    final request = <String, dynamic>{
       'action': 'enqueueDownloads',
       'drama': detail.drama.toJson(),
       'quality': quality,
       'preferredRoute': preferredRoute,
-      'session': preferredRoute > 0 || detail.drama.source == 'hongguo'
+      'session':
+          preferredRoute > 0 ||
+              const {'hongguo', 'piguo'}.contains(detail.drama.source)
           ? playback?.session ?? ''
           : '',
       'entries': episodes
           .map((episode) => {'chapter': episode.raw, 'index': episode.number})
           .toList(),
-    });
+    };
+    await _addPiguoDownloadBrowserFields(request, detail, episodes);
+    final result = await _call(request);
     return intValue(result['added']);
   }
 
@@ -1100,14 +1211,16 @@ class NativeRepository extends AppRepository {
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
     if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-    final result = await _call({
+    final request = <String, dynamic>{
       'action': 'enqueueDownloads',
       'drama': detail.drama.toJson(),
       'quality': quality,
       'entries': episodes
           .map((episode) => {'chapter': episode.raw, 'index': episode.number})
           .toList(),
-    });
+    };
+    await _addPiguoDownloadBrowserFields(request, detail, episodes);
+    final result = await _call(request);
     return intValue(result['added']);
   }
 
@@ -1121,7 +1234,7 @@ class NativeRepository extends AppRepository {
     final epoch = access?.profileEpoch;
     await BackgroundDownloads.ensureStarted();
     if (epoch != access?.profileEpoch) throw AppFailure('用户已切换，请重新操作');
-    final result = await _call({
+    final request = <String, dynamic>{
       'action': 'enqueueDownloads',
       'force': true,
       'drama': detail.drama.toJson(),
@@ -1129,7 +1242,9 @@ class NativeRepository extends AppRepository {
       'entries': episodes
           .map((episode) => {'chapter': episode.raw, 'index': episode.number})
           .toList(),
-    });
+    };
+    await _addPiguoDownloadBrowserFields(request, detail, episodes);
+    final result = await _call(request);
     return intValue(result['added']);
   }
 

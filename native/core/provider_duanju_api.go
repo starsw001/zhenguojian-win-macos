@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -319,6 +320,12 @@ func guanguoDramaFromNode(node map[string]any, base string) Drama {
 		return Drama{}
 	}
 	tags := duanjuStringList(node["shortPlayTag"])
+	if len(tags) == 0 {
+		tags = duanjuStringList(node["subjectTags"])
+	}
+	if len(tags) == 0 {
+		tags = duanjuStringList(node["contentTags"])
+	}
 	return Drama{
 		ID:           providerDramaID(sourceGuanguo, id),
 		Source:       sourceGuanguo,
@@ -332,6 +339,30 @@ func guanguoDramaFromNode(node map[string]any, base string) Drama {
 		Views:        duanjuViewsText(duanjuFindInt(node, "viewCount")),
 		ChannelName:  duanjuSourceName(sourceGuanguo),
 	}
+}
+
+func guanguoSearchBody(page int, category, query string) ([]byte, error) {
+	audience, order := "全部", "最新"
+	if strings.TrimSpace(query) != "" {
+		audience, order = "", ""
+	}
+	return json.Marshal(map[string]any{
+		"audience":       audience,
+		"episodeCount":   "",
+		"order":          order,
+		"plot":           "",
+		"page":           page,
+		"pageSize":       30,
+		"searchWord":     strings.TrimSpace(query),
+		"sessionHistory": []any{},
+		"shortPlayType":  "",
+		"style":          "",
+		"subject":        strings.TrimSpace(category),
+		"sugWord":        "",
+		"sugWordType":    "",
+		"uid":            "",
+		"userId":         "",
+	})
 }
 
 // duanjuViewsText 返回短剧观看数文本。
@@ -348,15 +379,8 @@ func duanjuViewsText(count int) string {
 // fetchGuanguoCatalogPage 获取观果目录页。
 func (d *Downloader) fetchGuanguoCatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {
 	base := d.duanjuBaseURL(sourceGuanguo)
-	address := base + "/drama/home/search?" + guanguoQuery(nil).Encode()
-	payload, err := json.Marshal(map[string]any{
-		"audience":   "全部",
-		"order":      "最新",
-		"page":       page,
-		"pageSize":   30,
-		"searchWord": "",
-		"subject":    strings.TrimSpace(category),
-	})
+	address := base + "/drama/home/searchV2?" + guanguoQuery(nil).Encode()
+	payload, err := guanguoSearchBody(page, category, "")
 	if err != nil {
 		return nil, false, err
 	}
@@ -385,17 +409,18 @@ func (d *Downloader) fetchGuanguoCatalogPage(ctx context.Context, page int, cate
 	return items, len(items) >= 30, nil
 }
 
-// fetchGuanguoDetail 获取观果详情。
-func (d *Downloader) fetchGuanguoDetail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
+func (d *Downloader) guanguoDetailResponse(ctx context.Context, sourceID string, episode int) (map[string]any, error) {
+	if !webProviderNumericID.MatchString(sourceID) || episode < 1 || episode > 1000 {
+		return nil, errors.New("观果作品或分集标识无效")
+	}
 	base := d.duanjuBaseURL(sourceGuanguo)
 	query := guanguoQuery(url.Values{
-		"oneId":    {sourceID},
-		"page":     {"1"},
-		"pageSize": {"1000"},
-		"userId":   {"0"},
-		"queryAll": {"true"},
+		"userId":    {"0"},
+		"deviceId":  {guanguoClientInfo()},
+		"oneId":     {sourceID},
+		"playOrder": {strconv.Itoa(episode)},
 	})
-	address := base + "/drama/home/shortVideoDetail?" + query.Encode()
+	address := base + "/drama/play/detail?" + query.Encode()
 	response, err := d.duanjuJSON(ctx, duanjuRequest{
 		Source:  sourceGuanguo,
 		Address: address,
@@ -404,50 +429,108 @@ func (d *Downloader) fetchGuanguoDetail(ctx context.Context, sourceID string) (D
 		Headers: map[string]string{"Content-Type": "application/json; charset=utf-8"},
 	})
 	if err != nil {
+		return nil, err
+	}
+	if code := duanjuFindInt(response, "code"); code != 0 && code != http.StatusOK {
+		return nil, fmt.Errorf("观果详情请求失败：%s", firstNonEmpty(duanjuFindString(response, "msg", "message"), "源站未返回成功状态"))
+	}
+	data := duanjuFindMap(response, "data")
+	if data == nil || duanjuFindString(data, "oneId") == "" {
+		return nil, errors.New("观果详情接口当前返回空数据，请稍后重试")
+	}
+	if returned := duanjuFindString(data, "oneId"); returned != sourceID {
+		return nil, errors.New("观果返回了其他作品的详情，已停止加载")
+	}
+	if share := duanjuFindString(data, "shareUrl"); share != "" {
+		if parsed, parseErr := url.Parse(share); parseErr == nil {
+			if returned := parsed.Query().Get("playOrder"); returned != "" && returned != strconv.Itoa(episode) {
+				return nil, errors.New("观果返回了其他分集的播放信息，已停止加载")
+			}
+		}
+	}
+	return data, nil
+}
+
+// fetchGuanguoDetail 获取观果详情。
+func (d *Downloader) fetchGuanguoDetail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
+	base := d.duanjuBaseURL(sourceGuanguo)
+	data, err := d.guanguoDetailResponse(ctx, sourceID, 1)
+	if err != nil {
 		return Drama{}, nil, err
 	}
-	title := duanjuFindString(response, "title")
-	if title == "" && duanjuFindList(response, "data") == nil {
-		return Drama{}, nil, errors.New("观果详情接口当前返回空数据，该源暂时无法查看分集，请稍后重试或改用其他站源")
+	drama := guanguoDramaFromNode(data, base)
+	drama.ID, drama.Source, drama.SourceID = providerDramaID(sourceGuanguo, sourceID), sourceGuanguo, sourceID
+	drama.ChannelName = duanjuSourceName(sourceGuanguo)
+	total := duanjuFindInt(data, "episodeCount", "totalEpisodeCount")
+	if total < 1 || total > 1000 {
+		return drama, nil, errors.New("观果未返回有效分集数量")
 	}
-	drama := Drama{
-		ID:          providerDramaID(sourceGuanguo, sourceID),
-		Source:      sourceGuanguo,
-		SourceID:    sourceID,
-		Title:       title,
-		Intro:       duanjuFindString(response, "description"),
-		Cover:       duanjuCover(base, response, "vertPoster", "horzPoster"),
-		Category:    duanjuCSV(duanjuStringList(response["shortPlayTag"])),
-		Tags:        duanjuStringList(response["shortPlayTag"]),
-		ChannelName: duanjuSourceName(sourceGuanguo),
-		Views:       duanjuViewsText(duanjuFindInt(response, "viewedEpisodeNumber")),
+	chapters := make([]Chapter, 0, total)
+	for number := 1; number <= total; number++ {
+		chapters = append(chapters, duanjuChapter(sourceGuanguo, sourceID, number, "", "", "", base+"/"))
 	}
-	var chapters []Chapter
-	for index, entry := range duanjuFindList(response, "data") {
-		node, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		videoURL := guanguoEpisodeURL(node)
-		if videoURL == "" {
-			continue
-		}
-		number := duanjuFindInt(node, "playOrder", "episodeOrder", "index", "episode")
-		if number <= 0 {
-			number = index + 1
-		}
-		chapters = append(chapters, duanjuChapter(sourceGuanguo, sourceID, number,
-			duanjuFindString(node, "title", "name"), videoURL, "", base+"/"))
-	}
-	if len(chapters) == 0 {
-		return drama, nil, errors.New("观果未返回可播放分集")
-	}
-	sortDuanjuChapters(chapters)
-	drama.EpisodeCount = json.Number(strconv.Itoa(len(chapters)))
-	if total := duanjuFindInt(response, "totalEpisodeCount"); total > len(chapters) {
-		drama.EpisodeCount = json.Number(strconv.Itoa(total))
-	}
+	drama.EpisodeCount = json.Number(strconv.Itoa(total))
 	return drama, chapters, nil
+}
+
+func guanguoQuality(node map[string]any) int {
+	quality := duanjuFindInt(node, "clarity", "quality", "definition")
+	if quality > 0 {
+		return quality
+	}
+	name := strings.ToLower(duanjuFindString(node, "name", "clarityName", "definitionName"))
+	for _, candidate := range []int{2160, 1440, 1080, 720, 540, 480, 360} {
+		if strings.Contains(name, strconv.Itoa(candidate)) {
+			return candidate
+		}
+	}
+	return 0
+}
+
+func guanguoMediaFromDetail(data map[string]any, referer string) (providerMedia, error) {
+	seen := map[string]bool{}
+	var routes []providerMedia
+	for _, key := range []string{"videoClarityList", "video264ClarityList"} {
+		for _, entry := range duanjuFindList(data, key) {
+			node, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			address := duanjuFindString(node, "url", "playUrl", "videoUrl")
+			if !isProviderHTTPMediaURL(address) || seen[address] {
+				continue
+			}
+			seen[address] = true
+			routes = append(routes, providerMedia{URL: address, Referer: referer, Direct: true, Quality: guanguoQuality(node)})
+		}
+	}
+	if len(routes) == 0 {
+		return providerMedia{}, errors.New("观果未返回可播放分集地址")
+	}
+	sort.SliceStable(routes, func(i, j int) bool { return routes[i].Quality > routes[j].Quality })
+	media := routes[0]
+	media.Variants = append([]providerMedia(nil), routes...)
+	return media, nil
+}
+
+func (d *Downloader) resolveGuanguoMedia(ctx context.Context, task Task) (providerMedia, error) {
+	source, sourceID, valid := splitProviderDramaID(task.DramaID)
+	if !valid || source != sourceGuanguo {
+		return providerMedia{}, errors.New("观果作品标识无效，请刷新详情")
+	}
+	episode, err := strconv.Atoi(task.Chapter.EpisodeString(task.Index))
+	if err != nil || episode < 1 {
+		return providerMedia{}, errors.New("观果分集标识无效，请刷新详情")
+	}
+	data, err := d.guanguoDetailResponse(ctx, sourceID, episode)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	media, err := guanguoMediaFromDetail(data, d.duanjuBaseURL(sourceGuanguo)+"/")
+	if err != nil {
+		return providerMedia{}, err
+	}
+	return d.prepareWebProviderMedia(ctx, media, duanjuSourceName(sourceGuanguo))
 }
 
 // guanguoEpisodeURL 返回观果分集URL。
@@ -478,15 +561,8 @@ func guanguoEpisodeURL(node map[string]any) string {
 // searchGuanguo 搜索观果。
 func (d *Downloader) searchGuanguo(ctx context.Context, query string) ([]Drama, error) {
 	base := d.duanjuBaseURL(sourceGuanguo)
-	address := base + "/drama/home/search?" + guanguoQuery(nil).Encode()
-	payload, err := json.Marshal(map[string]any{
-		"audience":   "全部",
-		"order":      "最新",
-		"page":       1,
-		"pageSize":   30,
-		"searchWord": query,
-		"subject":    "",
-	})
+	address := base + "/drama/home/searchV2?" + guanguoQuery(nil).Encode()
+	payload, err := guanguoSearchBody(1, "", query)
 	if err != nil {
 		return nil, err
 	}

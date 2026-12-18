@@ -416,7 +416,7 @@ func hongguoMobileV5TabSignedRequest(device hongguoPlaybackDevice, videoID strin
 	return fullURL, headers, err
 }
 
-func (downloader *Downloader) resolveHongguoMobileV5Media(ctx context.Context, videoID string) (providerMedia, error) {
+func (downloader *Downloader) resolveHongguoLegacyMobileV5Media(ctx context.Context, videoID string) (providerMedia, error) {
 	if !hongguoNumericID.MatchString(videoID) {
 		return providerMedia{}, errors.New("红果视频 ID 无效")
 	}

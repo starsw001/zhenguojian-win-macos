@@ -1,12 +1,15 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -16,6 +19,7 @@ import (
 var (
 	maccmsPlayerData     = regexp.MustCompile(`(?s)player_aaaa\s*=\s*(\{.*?\})\s*</script>`)
 	maccmsPlayerURLField = regexp.MustCompile(`(?i)"url"\s*:\s*"([^"]+)"`)
+	maccmsStyleURL       = regexp.MustCompile(`(?i)url\(\s*["']?([^"')]+)["']?\s*\)`)
 )
 
 type maccmsSourceProfile struct {
@@ -26,12 +30,27 @@ type maccmsSourceProfile struct {
 	Episodes    func(document *html.Node) []providerEpisode
 }
 
-var maccmsEpisodeLink = regexp.MustCompile(`(?i)/(?:vod/)?play/|/vodplay/|/drama-play|episode_id=`)
+var maccmsEpisodeLink = regexp.MustCompile(`(?i)/(?:vod/)?play/|/(?:vodplay|zywplay|hspy|xzyxpy)/|/drama-play|episode_id=`)
 
-var maccmsDetailLink = regexp.MustCompile(`(?i)/(?:index\.php/vod/)?(?:detail|vod|show|view|movie|drama|zywview|xzyxvd)/`)
+var maccmsDetailLink = regexp.MustCompile(`(?i)/(?:index\.php/vod/)?(?:detail|vod|show|view|movie|drama|zywview|hsdt|xzyxvd)/`)
 
-var piguoEpisodePath = regexp.MustCompile(`^/[0-9]+/([0-9]+)/[0-9]+/?$`)
+var piguoEpisodePath = regexp.MustCompile(`^/([0-9]+)/([0-9]+)/([0-9]+)/?$`)
 var wuguoCategoryPath = regexp.MustCompile(`^/(?:index\.php/)?vod/type/id/([1-9][0-9]*)\.html$`)
+
+type wuguoCookieHandshakeKey struct{}
+
+func wuguoCookieHandshakeResponse(request *http.Request, response *http.Response) bool {
+	enabled, _ := request.Context().Value(wuguoCookieHandshakeKey{}).(bool)
+	return enabled && response != nil && response.StatusCode == http.StatusForbidden && len(response.Cookies()) > 0
+}
+
+func wuguoCookieChallenge(rawURL string, response *http.Response, body []byte) bool {
+	if providerSourceForURL(rawURL) != sourceWuguo || response == nil || response.StatusCode != http.StatusForbidden || len(response.Cookies()) == 0 || len(body) > 2048 {
+		return false
+	}
+	lower := bytes.ToLower(body)
+	return bytes.Contains(lower, []byte("window.location.href")) && bytes.Contains(lower, []byte("<script"))
+}
 
 // fetchWuguoCategories 获取伍果分类列表。
 func (d *Downloader) fetchWuguoCategories(ctx context.Context) ([]nativeCategory, error) {
@@ -77,16 +96,22 @@ func piguoEpisodesFromDocument(document *html.Node) []providerEpisode {
 			continue
 		}
 		matches := piguoEpisodePath.FindStringSubmatch(parsed.Path)
-		if len(matches) != 2 || strings.TrimSpace(providerHTMLText(anchor)) != matches[1] || seen[link] {
+		if len(matches) != 4 || seen[link] {
 			continue
 		}
-		index, _ := strconv.Atoi(matches[1])
+		index, _ := strconv.Atoi(matches[2])
 		if index < 1 || index > 10000 {
 			continue
 		}
 		seen[link] = true
-		episodes = append(episodes, providerEpisode{Key: matches[1], Title: matches[1], URL: link, Index: index})
+		episodes = append(episodes, providerEpisode{Key: matches[2], Title: matches[2], URL: link, Index: index})
 	}
+	sort.SliceStable(episodes, func(i, j int) bool {
+		if episodes[i].Index != episodes[j].Index {
+			return episodes[i].Index < episodes[j].Index
+		}
+		return episodes[i].URL < episodes[j].URL
+	})
 	return episodes
 }
 
@@ -106,12 +131,18 @@ func maccmsEpisodeNodes(document *html.Node) []*html.Node {
 			collect(maccmsClassMatcher(name))
 		}
 	}
-	if len(nodes) == 0 {
-		nodes = providerHTMLNodes(document, func(node *html.Node) bool {
-			return node.Data == "a" && maccmsEpisodeLink.MatchString(providerHTMLAttr(node, "href"))
-		})
+	var matched []*html.Node
+	for _, node := range nodes {
+		if maccmsEpisodeLink.MatchString(providerHTMLAttr(node, "href")) {
+			matched = append(matched, node)
+		}
 	}
-	return nodes
+	if len(matched) > 0 {
+		return matched
+	}
+	return providerHTMLNodes(document, func(node *html.Node) bool {
+		return node.Data == "a" && maccmsEpisodeLink.MatchString(providerHTMLAttr(node, "href"))
+	})
 }
 
 // maccmsEpisodesFromDocument 从页面文档中提取MACCMS分集列表。
@@ -157,6 +188,11 @@ func maccmsCardCover(card *html.Node, pageURL string) string {
 				return address
 			}
 		}
+		if match := maccmsStyleURL.FindStringSubmatch(providerHTMLAttr(anchor, "style")); len(match) > 1 {
+			if address := providerCoverAddress(match[1], pageURL); address != "" {
+				return address
+			}
+		}
 	}
 	return ""
 }
@@ -196,7 +232,7 @@ func maccmsCardLink(card *html.Node, base string) string {
 
 // maccmsCardRemark 返回MACCMS卡片备注。
 func maccmsCardRemark(card *html.Node) string {
-	for _, name := range []string{"BrowseList_totalChapterNum", "meta-post-type2", "imagelabel", "module-item-note", "pic-text", "lastChapter", "SecondList_totalChapterNum", "SecondList_bookType"} {
+	for _, name := range []string{"BrowseList_totalChapterNum", "meta-post-type2", "imagelabel", "module-item-note", "pic-text", "lastChapter", "SecondList_totalChapterNum", "SecondList_bookType", "badge-success"} {
 		if node := providerHTMLFirstClass(card, name); node != nil {
 			if text := providerHTMLText(node); text != "" {
 				return text
@@ -285,7 +321,7 @@ func maccmsAnchorCards(document *html.Node) []*html.Node {
 
 var maccmsCardClasses = []string{
 	"col-lg-2", "col-xl-2", "module-item", "module-poster-item", "public-list-box",
-	"videoBox", "detail-list-item", "col-md-6", "col-6", "listItem", "FeaturedList_featuredItem",
+	"videoBox", "detail-list-item", "col-md-6", "col-6", "col-4", "listItem", "FeaturedList_featuredItem",
 	"BrowseList_listItem", "BrowseList_itemBox", "SecondList_secondListItem", "vodlist__item", "v_list",
 	"entry-wrapper", "TagBookList_tagItem",
 }
@@ -300,7 +336,7 @@ func maccmsSourceIDFromURL(link string) string {
 	}
 	path := strings.TrimSuffix(parsed.Path, ".html")
 	lower := strings.ToLower(path)
-	for _, marker := range []string{"/type/", "/search/", "/list/", "/category/", "/tag/", "/page/", "/play/", "/vodplay/", "/zywplay/", "/xzyxpy/"} {
+	for _, marker := range []string{"/type/", "/search/", "/list/", "/category/", "/tag/", "/page/", "/play/", "/vodplay/", "/zywplay/", "/hspy/", "/xzyxpy/"} {
 		if strings.Contains(lower, marker) {
 			return ""
 		}
@@ -334,23 +370,26 @@ func (d *Downloader) fetchMaccmsCatalogPage(ctx context.Context, source string, 
 	address := ""
 	switch source {
 	case sourceHuaguo:
-		if page <= 1 && strings.TrimSpace(category) == "" {
-			address = base + "/"
-		} else {
-			class := strings.TrimSpace(category)
-			if class == "" {
-				class = "27"
-			}
-			address = fmt.Sprintf("%s/search.html?page=%d&searchtype=5&tid=%s&year=", base, page, url.QueryEscape(class))
+		class := strings.TrimSpace(category)
+		if class == "" {
+			class = "5"
+		}
+		address = fmt.Sprintf("%s/hstp/%s.html", base, url.PathEscape(class))
+		if page > 1 {
+			address = fmt.Sprintf("%s/hstp/%s-%d.html", base, url.PathEscape(class), page)
 		}
 	case sourceFaguo:
 		class := strings.TrimSpace(category)
 		if class == "" {
-			address = fmt.Sprintf("%s/xzyxvt/%dzmn.html", base, page)
-		} else if strings.Contains(class, "zmn") {
-			address = base + strings.SplitN(class, "zmn", 2)[0] + strconv.Itoa(page) + "zmn.html"
+			address = fmt.Sprintf("%s/vodshow/4-----------.html", base)
+			if page > 1 {
+				address = fmt.Sprintf("%s/vodshow/4--------%d---.html", base, page)
+			}
 		} else {
-			return nil, false, errors.New("发果分类无效")
+			address = fmt.Sprintf("%s/vodshow/4---%s--------.html", base, url.PathEscape(class))
+			if page > 1 {
+				address = fmt.Sprintf("%s/vodshow/4---%s-----%d---.html", base, url.PathEscape(class), page)
+			}
 		}
 	case sourceWuguo:
 		class := strings.TrimSpace(category)
@@ -373,21 +412,22 @@ func (d *Downloader) fetchMaccmsCatalogPage(ctx context.Context, source string, 
 			address = fmt.Sprintf("%s%s%d---.html", base, strings.SplitN(class, "---.html", 2)[0], page)
 		}
 	case sourcePiguo:
-		class := strings.TrimSpace(category)
-		if class == "" {
-			class = "67"
-		}
-		if page <= 1 {
-			address = fmt.Sprintf("%s/p/66/c/%s", base, url.PathEscape(class))
-		} else {
-			address = fmt.Sprintf("%s/p/66/c/%s?year=&page=%d", base, url.PathEscape(class), page)
-		}
+		address = piguoCatalogAddress(base, category, page)
 	default:
 		return nil, false, errors.New("该站源没有网页目录")
 	}
-	document, finalURL, err := d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
-	if err != nil {
+	var document *html.Node
+	var finalURL string
+	if browserPage, found, err := piguoBrowserPageFor(ctx, address); err != nil {
 		return nil, false, err
+	} else if source == sourcePiguo && found {
+		document, finalURL = browserPage.Document, browserPage.URL
+	} else {
+		var err error
+		document, finalURL, err = d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	items := maccmsCards(document, source, base)
 	if pagination, pageErr := sourceMaccmsPagination(ctx, document, source, finalURL, page); pageErr != nil {
@@ -398,16 +438,41 @@ func (d *Downloader) fetchMaccmsCatalogPage(ctx context.Context, source string, 
 	return items, sourceDocumentHasMore(document, finalURL, page), nil
 }
 
+func piguoCatalogAddress(base, category string, page int) string {
+	if page < 1 {
+		page = 1
+	}
+	class := strings.TrimSpace(category)
+	if class == "" {
+		return fmt.Sprintf("%s/p/66?page=%d", base, page)
+	}
+	return fmt.Sprintf("%s/p/66/c/%s?page=%d", base, url.PathEscape(class), page)
+}
+
 // fetchMaccmsDetail 获取MACCMS详情。
 func (d *Downloader) fetchMaccmsDetail(ctx context.Context, source, sourceID string) (Drama, []Chapter, error) {
 	base := d.duanjuBaseURL(source)
 	candidates := maccmsDetailCandidates(source, base, sourceID)
+	browserPage := piguoBrowserPageFromContext(ctx)
+	if source == sourcePiguo && browserPage != nil {
+		if maccmsSourceIDFromURL(browserPage.URL) != sourceID {
+			return Drama{}, nil, errors.New("皮果浏览器详情页与当前作品不一致")
+		}
+		candidates = []string{browserPage.URL}
+	}
 	var lastErr error
 	for _, address := range candidates {
-		document, finalURL, err := d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
-		if err != nil {
-			lastErr = err
-			continue
+		var document *html.Node
+		var finalURL string
+		if browserPage != nil && source == sourcePiguo {
+			document, finalURL = browserPage.Document, browserPage.URL
+		} else {
+			var err error
+			document, finalURL, err = d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
+			if err != nil {
+				lastErr = err
+				continue
+			}
 		}
 		episodes := maccmsEpisodesFromDocument(document)
 		if source == sourcePiguo {
@@ -472,9 +537,8 @@ func maccmsDetailCandidates(source, base, sourceID string) []string {
 	switch source {
 	case sourceFaguo:
 		return []string{
-			fmt.Sprintf("%s/xzyxvd/%s.html", base, sourceID),
-			fmt.Sprintf("%s/detail/%s.html", base, sourceID),
 			fmt.Sprintf("%s/voddetail/%s.html", base, sourceID),
+			fmt.Sprintf("%s/detail/%s.html", base, sourceID),
 		}
 	case sourceWuguo:
 		return []string{
@@ -496,8 +560,7 @@ func maccmsDetailCandidates(source, base, sourceID string) []string {
 		}
 	case sourceHuaguo:
 		return []string{
-			fmt.Sprintf("%s/zywview/%s.html", base, sourceID),
-			fmt.Sprintf("%s/zywdetail/%s.html", base, sourceID),
+			fmt.Sprintf("%s/hsdt/%s.html", base, sourceID),
 			fmt.Sprintf("%s/detail/%s.html", base, sourceID),
 		}
 	default:
@@ -663,9 +726,9 @@ func (d *Downloader) searchMaccms(ctx context.Context, source, query string) ([]
 	var address string
 	switch source {
 	case sourceHuaguo:
-		address = fmt.Sprintf("%s/search.html?searchword=%s", base, url.QueryEscape(query))
+		address = fmt.Sprintf("%s/hssc/-------------.html?%s", base, url.Values{"wd": {query}}.Encode())
 	case sourceFaguo:
-		address = fmt.Sprintf("%s/xzyxvc/%s-wdyswzqun1num.html", base, url.PathEscape(query))
+		address = fmt.Sprintf("%s/vodsearch/-------------.html?%s", base, url.Values{"wd": {query}}.Encode())
 	case sourceWuguo:
 		address = fmt.Sprintf("%s/index.php/vod/search/page/1/wd/%s.html", base, url.PathEscape(query))
 	case sourceWangguo:
@@ -675,9 +738,17 @@ func (d *Downloader) searchMaccms(ctx context.Context, source, query string) ([]
 	default:
 		return nil, errors.New("该站源不支持在线搜索")
 	}
-	document, _, err := d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
-	if err != nil {
+	var document *html.Node
+	if browserPage, found, err := piguoBrowserPageFor(ctx, address); err != nil {
 		return nil, err
+	} else if source == sourcePiguo && found {
+		document = browserPage.Document
+	} else {
+		var err error
+		document, _, err = d.fetchProviderPage(ctx, address, base+"/", duanjuUserAgent)
+		if err != nil {
+			return nil, err
+		}
 	}
 	text := providerHTMLText(document)
 	if source == sourceWangguo && strings.Contains(text, "安全验证") &&

@@ -48,13 +48,14 @@ func nativeRememberSourceHealth(record *nativeSourceRecord) {
 // saveSourceHealth 保存站源健康状态。
 func (engine *nativeEngine) saveSourceHealth(source string, health *nativeSourceHealth) (nativeSourceStatus, error) {
 	source = canonicalProviderSource(source)
-	if !nativeSourceAvailable(source) || health == nil || len(health.Steps) != 4 || len(health.Sample) > 2048 {
+	browserCatalog := source == sourcePiguo && health != nil && health.State == "catalogOnly" && health.NetworkMode == "browser"
+	if !nativeSourceAvailable(source) || health == nil || len(health.Sample) > 2048 || (!browserCatalog && len(health.Steps) != 4) || (browserCatalog && len(health.Steps) != 1) {
 		return nativeSourceStatus{}, errors.New("站源实播检测记录无效")
 	}
-	if health.State != "decoded" && health.State != "partial" && health.State != "failed" {
+	if !browserCatalog && health.State != "decoded" && health.State != "partial" && health.State != "failed" {
 		return nativeSourceStatus{}, errors.New("站源实播检测状态无效")
 	}
-	if health.NetworkMode != "auto" && health.NetworkMode != "direct" && health.NetworkMode != "manual" {
+	if !browserCatalog && health.NetworkMode != "auto" && health.NetworkMode != "direct" && health.NetworkMode != "manual" {
 		return nativeSourceStatus{}, errors.New("站源实播检测网络模式无效")
 	}
 	if health.DownloadCheck != nil && (len(health.DownloadCheck.Message) > 8192 ||
@@ -62,8 +63,11 @@ func (engine *nativeEngine) saveSourceHealth(source string, health *nativeSource
 		return nativeSourceStatus{}, errors.New("站源下载检测记录无效")
 	}
 	names := []string{"浏览", "搜索", "选集", "实际播放"}
+	if browserCatalog {
+		names = []string{"入口与目录"}
+	}
 	for index, step := range health.Steps {
-		if step.Name != names[index] || health.State == "decoded" && step.State != "ok" {
+		if step.Name != names[index] || (health.State == "decoded" || browserCatalog) && step.State != "ok" {
 			return nativeSourceStatus{}, errors.New("站源实播检测步骤不完整")
 		}
 		if len(step.Name) > 128 || len(step.Message) > 8192 || len(step.Host) > 253 || step.ElapsedMS < 0 || step.ElapsedMS > 600000 {
@@ -92,6 +96,17 @@ func (engine *nativeEngine) saveSourceHealth(source string, health *nativeSource
 	}
 	nativeRememberSourceHealth(&record)
 	record.Health = &copy
+	if browserCatalog {
+		record.Operation = "checkCatalog"
+		record.Running = false
+		record.Stage = "浏览器目录检测通过"
+		record.Completed = 1
+		record.Total = 1
+		record.Error = ""
+		record.NeedsSave = false
+		record.FinishedAt = copy.CheckedAt
+		record.RetryAt = time.Time{}
+	}
 	engine.sourceRecords[source] = record
 	if err := engine.saveSourceRecordsLocked(); err != nil {
 		return nativeSourceStatus{}, err

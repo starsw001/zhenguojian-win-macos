@@ -27,6 +27,7 @@ import 'widgets.dart';
 import 'vip_icon.dart';
 import 'settings_screen.dart';
 import 'profiles_screen.dart';
+import 'piguo_access_screen.dart';
 import 'search_input.dart';
 import 'source_gate_dialog.dart';
 import 'source_gate_taps.dart';
@@ -79,6 +80,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String _sourceSignature = '';
   bool _catalogLoadScheduled = false;
   String? _homeFallbackNotice;
+
+  bool get _piguoOnly =>
+      _group.sources.length == 1 && _group.sources.single.id == 'piguo';
+
+  bool get _piguoBlocked =>
+      _piguoOnly && _error != null && piguoAccessFailure(_error!);
 
   List<SourceGroup> get _sourceGroups {
     final groups = SourceGroup.fromSources(widget.store.visibleSources);
@@ -603,6 +610,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final query = _onlineSearch ? _search.text.trim() : '';
     final canFallback =
         !more &&
+        group.id != 'piguo' &&
         _search.text.trim().isEmpty &&
         (_category.isEmpty ||
             group.id == 'hongguo' && _category == hongguoWebSelection(null));
@@ -690,6 +698,18 @@ class _HomeScreenState extends State<HomeScreen> {
         _error = error.toString();
       });
     }
+  }
+
+  Future<void> _connectPiguo() async {
+    _pauseCatalog();
+    final connected = await openPiguoAccess(
+      context,
+      repository: widget.repository,
+      store: widget.store,
+    );
+    if (!mounted || !connected) return;
+    await _loadCategories(force: true);
+    if (mounted) await _load(force: true);
   }
 
   void _changeSource(
@@ -1525,14 +1545,29 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   : _items.isEmpty && _error != null
                   ? StatusPanel(
-                      title: '暂时无法加载',
-                      message: _error!,
-                      onRetry: () => _load(force: true),
+                      title: _piguoBlocked ? '皮果需要原站验证' : '暂时无法加载',
+                      message: _piguoBlocked
+                          ? '${_error!}\n\n请在软件内打开皮果原站，手动完成 Cloudflare 浏览器验证；连接成功后会自动重新读取皮果目录。'
+                          : _error!,
+                      onRetry: _piguoBlocked
+                          ? () => unawaited(_connectPiguo())
+                          : () => _load(force: true),
+                      action: _piguoBlocked ? '打开皮果验证' : '重试',
                       secondaryAction:
                           widget.repository.supportsSourceManagement
-                          ? TextButton(
-                              onPressed: _manageSources,
-                              child: const Text('站源诊断'),
+                          ? Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                if (_piguoBlocked)
+                                  TextButton(
+                                    onPressed: () => _load(force: true),
+                                    child: const Text('重新请求'),
+                                  ),
+                                TextButton(
+                                  onPressed: _manageSources,
+                                  child: const Text('站源诊断'),
+                                ),
+                              ],
                             )
                           : null,
                       icon: Icons.wifi_off_rounded,

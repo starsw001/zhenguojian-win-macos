@@ -33,12 +33,12 @@ var (
 	guanguoBaseURL  = "https://api.drama.9ddm.com"
 	heguoBaseURL    = "https://www.kuaikaw.cn"
 	xingguoBaseURL  = "http://read.api.duodutek.com"
-	huaguoBaseURL   = "https://www.zywest263.com"
+	huaguoBaseURL   = "https://www.gsfangkeji.com"
 	niuguoBaseURL   = "https://ccc.chaojichaojichanga.com:35620"
 	niuguoParseURL  = "http://ccs.jshh.gzbaoxian.com"
 	niuguoParseURL2 = "http://101.42.92.211:5560"
 	wangguoBaseURL  = "https://www.duanju2.com"
-	faguoBaseURL    = "https://www.xzyx168.com"
+	faguoBaseURL    = "https://www.dmkudm.com"
 	piguoBaseURL    = "https://ptt.red"
 	wuguoBaseURL    = "https://www.duanju55.com"
 )
@@ -96,10 +96,10 @@ var duanjuSourceAliases = map[string]string{
 	"guanguo": "guanguo", "weiguan": sourceGuanguo, "围观": sourceGuanguo, "api.drama.9ddm.com": sourceGuanguo,
 	"heguo": "heguo", "hema": sourceHeguo, "河马": sourceHeguo, "www.kuaikaw.cn": sourceHeguo, "kuaikaw.cn": sourceHeguo,
 	"xingguo": "xingguo", "xingxing": sourceXingguo, "星星": sourceXingguo, "read.api.duodutek.com": sourceXingguo,
-	"huaguo": "huaguo", "huasheng": sourceHuaguo, "花生": sourceHuaguo, "www.zywest263.com": sourceHuaguo,
+	"huaguo": "huaguo", "huasheng": sourceHuaguo, "花生": sourceHuaguo, "www.gsfangkeji.com": sourceHuaguo, "gsfangkeji.com": sourceHuaguo, "www.zywest263.com": sourceHuaguo,
 	"niuguo": "niuguo", "niuniu": sourceNiuguo, "牛牛": sourceNiuguo,
 	"wangguo": "wangguo", "duanjuwangzhan": sourceWangguo, "短剧网站": sourceWangguo, "www.duanju2.com": sourceWangguo,
-	"faguo": "faguo", "168": sourceFaguo, "xzyx168": sourceFaguo, "www.xzyx168.com": sourceFaguo,
+	"faguo": "faguo", "dmku": sourceFaguo, "dmkudm": sourceFaguo, "www.dmkudm.com": sourceFaguo, "dmkudm.com": sourceFaguo, "168": sourceFaguo, "xzyx168": sourceFaguo, "www.xzyx168.com": sourceFaguo,
 	"piguo": "piguo", "ptt": sourcePiguo, "ptt.red": sourcePiguo,
 	"wuguo": "wuguo", "wuwu": sourceWuguo, "五五": sourceWuguo, "www.duanju55.com": sourceWuguo,
 }
@@ -160,13 +160,13 @@ func duanjuSourceForHost(host string) string {
 		return sourceHeguo
 	case host == "read.api.duodutek.com":
 		return sourceXingguo
-	case host == "www.zywest263.com" || host == "zywest263.com":
+	case host == "www.gsfangkeji.com" || host == "gsfangkeji.com" || host == "www.zywest263.com" || host == "zywest263.com":
 		return sourceHuaguo
 	case host == "ccc.chaojichaojichanga.com":
 		return sourceNiuguo
 	case host == "www.duanju2.com" || host == "duanju2.com":
 		return sourceWangguo
-	case host == "www.xzyx168.com" || host == "xzyx168.com":
+	case host == "www.dmkudm.com" || host == "dmkudm.com" || host == "www.xzyx168.com" || host == "xzyx168.com":
 		return sourceFaguo
 	case host == "ptt.red" || host == "www.ptt.red":
 		return sourcePiguo
@@ -257,7 +257,7 @@ var duanjuStaticCategories = map[string][]duanjuCategory{
 		{ID: "74", Name: "其他"},
 	},
 	sourceHuaguo: {
-		{ID: "27", Name: "短剧"},
+		{ID: "5", Name: "短剧"},
 	},
 }
 

@@ -132,18 +132,24 @@ func isHuangguoProviderSource(source string) bool {
 // canonicalProviderSource 规整站源站源。
 func canonicalProviderSource(source string) string {
 	key := strings.ToLower(strings.TrimSpace(source))
+	if isHuangdouHost(key) {
+		return sourceHuangdou
+	}
+	if strings.HasSuffix(key, ".buxefaex.cc") || strings.HasSuffix(key, ".fzchosdi.cc") || strings.HasSuffix(key, ".fdeizvfw.cc") {
+		return sourceYeguo
+	}
 	switch key {
 	case "huangguo", "huangguoai", "huangguoai.com":
 		return sourceHuangguoAI
 	case "huangguo-video", "huangguo.video":
 		return sourceHuangguoVideo
-	case "huangdou", "tideember.cc", "xqjurgek.top":
+	case "huangdou":
 		return sourceHuangdou
 	case "hongguo", "hongguoduanju.com":
 		return sourceHongguo
 	case "huangju", "huangju.net", "api.huangju.net":
 		return sourceHuangju
-	case "yeguo", "ygdj7.com", "www.ygdj7.com", "analyze.buxefaex.cc", "delta.ygrwdsgt.cc", "yeguodj.com", "www.yeguodj.com":
+	case "yeguo", "ygdj7.com", "www.ygdj7.com", "ygdj37.com", "www.ygdj37.com", "analyze.buxefaex.cc", "delta.ygrwdsgt.cc", "yeguodj.com", "www.yeguodj.com":
 		return sourceYeguo
 	case "dsd", "dsd.com.se", "www.dsd.com.se":
 		return sourceDSD
@@ -439,11 +445,21 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 		if len(candidates) > 1 {
 			attempts = 1
 		}
+		wuguoRequest := d.client.Jar != nil && providerSourceForURL(rawURL) == sourceWuguo
+		if wuguoRequest && attempts < 2 {
+			attempts = 2
+		}
+		wuguoChallengeRetry := false
 		for attempt := 1; attempt <= attempts; attempt++ {
 			tried++
 			if attempt > 1 {
+				delay := time.Duration(attempt) * time.Second
+				if wuguoChallengeRetry {
+					delay = 250 * time.Millisecond
+					wuguoChallengeRetry = false
+				}
 				select {
-				case <-time.After(time.Duration(attempt) * time.Second):
+				case <-time.After(delay):
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}
@@ -452,7 +468,11 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			if len(candidates) > 1 {
 				timeout = 5 * time.Second
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+			requestContext := ctx
+			if wuguoRequest {
+				requestContext = context.WithValue(ctx, wuguoCookieHandshakeKey{}, true)
+			}
+			req, err := http.NewRequestWithContext(requestContext, http.MethodGet, candidate, nil)
 			if err != nil {
 				return "", err
 			}
@@ -491,6 +511,11 @@ func (d *Downloader) fetchProviderText(ctx context.Context, rawURL, referer stri
 			}
 			if len(body) > providerMaxBodyBytes {
 				lastErr = fmt.Errorf("response exceeds %d bytes", providerMaxBodyBytes)
+				continue
+			}
+			if wuguoRequest && wuguoCookieChallenge(rawURL, resp, body) && attempt < attempts {
+				lastErr = d.catalogResponseError(req, resp, body)
+				wuguoChallengeRetry = true
 				continue
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 || catalogResponseBlockReason(resp, body) != "" {

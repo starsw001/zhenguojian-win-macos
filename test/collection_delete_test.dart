@@ -82,7 +82,7 @@ void main() {
     await tester.tap(find.text('取消任务并删除视频'));
     await tester.pumpAndSettle();
     expect(find.textContaining('合并成品及导出的特别篇'), findsOneWidget);
-    await tester.tap(find.text('确认删除'));
+    await tester.tap(find.text('删除整个文件夹'));
     await tester.pumpAndSettle();
   }
 

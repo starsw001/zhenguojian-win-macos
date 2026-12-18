@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 
 import 'background_downloads.dart';
 import 'core_bridge.dart';
+import 'diary_service.dart';
 import 'local_store.dart';
 import 'media_pipeline.dart';
 import 'media_fingerprint.dart';
@@ -510,6 +511,7 @@ class MediaLibrary extends ChangeNotifier {
     if (jobs.isEmpty) throw AppFailure('没有已下载的分集');
     await _task('准备保存独立 MP4', (temporary) async {
       final failures = <String>[];
+      final coverAttempts = <String>{};
       for (var i = 0; i < jobs.length; i++) {
         try {
           _check();
@@ -601,6 +603,17 @@ class MediaLibrary extends ChangeNotifier {
             rethrow;
           }
           await _publishExport(job, item);
+          if (coverAttempts.add(job.drama.id)) {
+            status = '保存《${job.drama.title}》封面';
+            notifyListeners();
+            try {
+              await _saveDramaCover(job.drama, show);
+            } catch (failure) {
+              DiaryService.add(
+                '[Download] 封面保存失败: 剧=${job.drama.title}, 站源=${job.drama.source}, error=$failure',
+              );
+            }
+          }
           if (oldPath != null && oldPath != target.path) {
             final old = File(oldPath);
             if (await old.exists()) {

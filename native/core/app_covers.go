@@ -92,8 +92,8 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 		}
 	}
 	if source == sourceHuangdou {
-		if parsed, err := url.Parse(address); err == nil && (strings.EqualFold(parsed.Hostname(), "tideember.cc") || strings.EqualFold(parsed.Hostname(), "xqjurgek.top")) {
-			return parsed.Scheme + "://" + parsed.Host + "/home"
+		if parsed, err := url.Parse(address); err == nil && isHuangdouHost(parsed.Hostname()) {
+			return parsed.Scheme + "://" + parsed.Host + "/"
 		}
 		downloader.providerMu.Lock()
 		host := downloader.providerHosts[source]
@@ -101,7 +101,7 @@ func nativeCoverReferer(downloader *Downloader, source, address string) string {
 		if host == "" {
 			host = downloader.providerBaseURL(source)
 		}
-		return host + "/home"
+		return host + "/"
 	}
 	return downloader.providerBaseURL(source) + "/"
 }

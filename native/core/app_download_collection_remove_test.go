@@ -13,6 +13,16 @@ type collectionRemovalFiles struct{ special, merged, episode, directory, index s
 // collectionRemovalFixture 返回合集RemovalFixture。
 func collectionRemovalFixture(t *testing.T) (*nativeDownloads, nativeDrama, string, collectionRemovalFiles) {
 	t.Helper()
+	previousTrash := nativeTrashCollectionFolders
+	nativeTrashCollectionFolders = func(folders []string) error {
+		for _, folder := range folders {
+			if err := os.RemoveAll(folder); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { nativeTrashCollectionFolders = previousTrash })
 	manager, input := publicationFixture(t)
 	job := manager.jobs[input.JobID].nativeDownloadJob
 	if err := manager.publish(context.Background(), input); err != nil {
@@ -90,20 +100,19 @@ func TestNativeCollectionRemovalHandlesAlreadyDeletedTasksAndMissingOriginals(t 
 	}
 }
 
-// TestNativeCollectionRemovalPreservesUnknownFilesAndAllRetryRecords 验证「Native Collection Removal Preserves Unknown Files And All Retry Records」回归场景。
-func TestNativeCollectionRemovalPreservesUnknownFilesAndAllRetryRecords(t *testing.T) {
+// TestNativeCollectionRemovalDeletesUnknownFilesWithCollectionFolder 验证「Native Collection Removal Deletes Unknown Files With Collection Folder」回归场景。
+func TestNativeCollectionRemovalDeletesUnknownFilesWithCollectionFolder(t *testing.T) {
 	for _, name := range []string{"notes.txt", ".unfinished.part", "S01E099.mp4"} {
 		t.Run(name, func(t *testing.T) {
 			manager, drama, id, files := collectionRemovalFixture(t)
-			before, _ := os.ReadFile(files.index)
 			keep := filepath.Join(files.directory, name)
 			_ = os.WriteFile(keep, []byte("keep"), 0600)
-			if _, err := manager.engine.removeDownloadCollection(context.Background(), drama); err == nil {
-				t.Fatal("unknown file not rejected")
+			result, err := manager.engine.removeDownloadCollection(context.Background(), drama)
+			if err != nil || len(result.Completed) != 1 || result.Completed[0] != id {
+				t.Fatal(result, err)
 			}
-			after, _ := os.ReadFile(files.index)
-			if string(before) != string(after) || manager.jobs[id] == nil || !collectionExists(files.special) || !collectionExists(files.episode) || !collectionExists(keep) {
-				t.Fatal("preflight changed protected data")
+			if manager.jobs[id] != nil || collectionExists(files.directory) || collectionExists(keep) {
+				t.Fatal("collection folder or task remains")
 			}
 		})
 	}

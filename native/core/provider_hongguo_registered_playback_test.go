@@ -2,14 +2,9 @@ package core
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha512"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -97,34 +92,27 @@ func TestHongguoFreshPlaybackRegistrationIsSharedAndValidated(t *testing.T) {
 	}
 }
 
-// TestHongguoPlaybackRegistrationEnvelopeRoundTrip 验证「Hongguo Playback Registration Envelope Round Trip」回归场景。
-func TestHongguoPlaybackRegistrationEnvelopeRoundTrip(t *testing.T) {
-	body, err := hongguoPlaybackRegistrationBody(time.Unix(1700000000, 0), "11111111-2222-3333-4444-555555555555")
-	if err != nil || len(body) < 54 || !bytes.Equal(body[:6], mustHex("746305100000")) {
-		t.Fatalf("invalid registration envelope: %v", err)
-	}
-	seed := sha512.Sum512(body[6:38])
-	salt := mustHex("4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58")
-	derived := sha512.Sum512(append(seed[:], salt...))
-	block, _ := aes.NewCipher(derived[:16])
-	plain := append([]byte{}, body[38:]...)
-	cipher.NewCBCDecrypter(block, derived[16:32]).CryptBlocks(plain, plain)
-	plain, err = pkcs7Unpad(plain, aes.BlockSize)
-	if err != nil || len(plain) <= 64 {
-		t.Fatal("registration envelope padding invalid")
-	}
-	hash := sha512.Sum512(plain[64:])
-	if !bytes.Equal(hash[:], plain[:64]) {
-		t.Fatal("registration envelope digest invalid")
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(plain[64:]))
+// TestHongguoPlaybackRegistrationBodyMatchesCurrentProfile 验证「Hongguo Playback Registration Body Matches Current Profile」回归场景。
+func TestHongguoPlaybackRegistrationBodyMatchesCurrentProfile(t *testing.T) {
+	body, err := hongguoPlaybackRegistrationBody(
+		time.Unix(1700000000, 0),
+		"11111111-2222-3333-4444-555555555555",
+		"66666666-7777-8888-9999-000000000000",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := io.ReadAll(reader)
-	reader.Close()
-	if err != nil || !bytes.Contains(decoded, []byte(`"magic_tag":"ss_app_log"`)) || !bytes.Contains(decoded, []byte(`"cdid":"11111111-2222-3333-4444-555555555555"`)) {
-		t.Fatal("registration envelope content invalid")
+	var payload struct {
+		MagicTag string         `json:"magic_tag"`
+		Header   map[string]any `json:"header"`
+		GenTime  int64          `json:"_gen_time"`
+	}
+	if json.Unmarshal(body, &payload) != nil || payload.MagicTag != "ss_app_log" ||
+		payload.GenTime != 1700000000000 ||
+		payload.Header["cdid"] != "11111111-2222-3333-4444-555555555555" ||
+		payload.Header["app_version"] != hongguoPlaybackVersionName ||
+		payload.Header["openudid"] == "" {
+		t.Fatalf("invalid registration body: %s", body)
 	}
 }
 

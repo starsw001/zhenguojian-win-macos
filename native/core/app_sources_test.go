@@ -115,6 +115,42 @@ func TestNativeCatalogOnlyCheckRetainsPreviousPlaybackHealth(t *testing.T) {
 	}
 }
 
+func TestPiguoBrowserCatalogHealthClearsStaleHTTPFailure(t *testing.T) {
+	previous := buildAllSources
+	buildAllSources = "true"
+	t.Cleanup(func() { buildAllSources = previous })
+	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {
+		t.Fatal("saving browser catalog health must not request the network")
+		return nil, errors.New("unexpected request")
+	})
+	engine.sourceRecords[sourcePiguo] = nativeSourceRecord{
+		Operation: "checkCatalog",
+		Stage:     "等待人工验证",
+		Error:     "HTTP 403",
+		RetryAt:   time.Now().Add(time.Minute),
+		Health:    &nativeSourceHealth{State: "failed", Sample: "HTTP 403"},
+	}
+	health := &nativeSourceHealth{
+		NetworkMode: "browser",
+		CheckedAt:   time.Now().Truncate(time.Second),
+		State:       "catalogOnly",
+		Sample:      "内置浏览器目录 48 部",
+		Steps: []nativeHealthStep{{
+			Name: "入口与目录", State: "ok", Message: "内置浏览器已解析 48 部作品", Host: "ptt.red", HTTPStatus: 200, ElapsedMS: 12,
+		}},
+	}
+	status, err := engine.saveSourceHealth(sourcePiguo, health)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Error != "" || !status.RetryAt.IsZero() || status.Stage != "浏览器目录检测通过" || status.Health == nil || status.Health.State != "catalogOnly" {
+		t.Fatalf("browser health did not replace stale failure: %+v", status)
+	}
+	if len(status.HealthHistory) != 1 || status.HealthHistory[0].Sample != "HTTP 403" {
+		t.Fatalf("stale failure history was not retained: %+v", status.HealthHistory)
+	}
+}
+
 // TestSourceUpdatesPreservePagesOtherSourcesAndMetadata 验证「Source Updates Preserve Pages Other Sources And Metadata」回归场景。
 func TestSourceUpdatesPreservePagesOtherSourcesAndMetadata(t *testing.T) {
 	engine := sourceFixtureEngine(t, func(request *http.Request) (*http.Response, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -120,10 +121,14 @@ func (d *Downloader) resolveDuanjuMedia(ctx context.Context, task Task) (provide
 	source := canonicalProviderSource(task.Chapter.Source)
 	name := duanjuSourceName(source)
 	switch source {
+	case sourceYaguo:
+		return d.resolveYaguoMedia(ctx, task)
 	case sourceHeguo:
 		return d.resolveHeguoMedia(ctx, task)
 	case sourceNiuguo:
 		return d.resolveNiuguoMedia(ctx, task)
+	case sourceGuanguo:
+		return d.resolveGuanguoMedia(ctx, task)
 	}
 	base := d.duanjuBaseURL(source)
 	if base == "" {
@@ -169,15 +174,36 @@ func duanjuLooksLikeMedia(address string) bool {
 
 // resolveDuanjuWebPage 解析短剧网页页面。
 func (d *Downloader) resolveDuanjuWebPage(ctx context.Context, source, pageURL, referer string) (providerMedia, error) {
-	body, err := d.fetchProviderText(ctx, pageURL, referer)
-	if err != nil {
+	var body string
+	if browserPage, found, err := piguoBrowserPageFor(ctx, pageURL); err != nil {
 		return providerMedia{}, err
+	} else if source == sourcePiguo && found {
+		body = browserPage.Body
+	} else {
+		var err error
+		body, err = d.fetchProviderText(ctx, pageURL, referer)
+		if err != nil {
+			return providerMedia{}, err
+		}
 	}
 	address := maccmsNormalizePlaybackURL(maccmsPlayerURL(body))
 	if address == "" {
 		return providerMedia{}, fmt.Errorf("%s未返回有效播放地址，请刷新章节后重试", duanjuSourceName(source))
 	}
-	return providerMedia{URL: address, Referer: pageURL}, nil
+	media := providerMedia{URL: address, Referer: pageURL}
+	if source == sourcePiguo {
+		session, _ := ctx.Value(piguoAccessSessionKey{}).(*piguoAccessSession)
+		if session == nil {
+			session = d.piguoAccessSnapshot()
+		}
+		parsed, parseErr := url.Parse(address)
+		if session != nil && session.prepare() == nil && parseErr == nil {
+			media.credentials = &providerMediaCredentials{
+				origin: providerMediaOrigin(parsed), referer: pageURL, userAgent: session.UserAgent,
+			}
+		}
+	}
+	return media, nil
 }
 
 // duanjuSourceProbe 取得短剧站源连通检查使用的样本信息。

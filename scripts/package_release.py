@@ -46,6 +46,9 @@ if options.platform == 'android':
             missing = set(required) - names
             if missing:
                 raise SystemExit('APK 缺少原生库：' + ', '.join(sorted(missing)))
+            core = archive.read(f'lib/{abi}/libduanju_core.so')
+            if version.encode() not in core:
+                raise SystemExit('APK 内原生核心版本与 pubspec.yaml 不一致：' + abi)
         target = output / f'{variant.slug}-{version}-{abi}.apk'
         shutil.copy2(source, target)
         artifacts.append(target)

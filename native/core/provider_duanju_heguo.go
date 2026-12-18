@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,8 +13,7 @@ import (
 )
 
 var (
-	nextDataPattern    = regexp.MustCompile(`(?s)<script id="__NEXT_DATA__" type="application/json">(.*?)</script>`)
-	nextEpisodePattern = regexp.MustCompile(`(?i)(https?://[^"'\s<>\\]+\.(?:mp4|m3u8)[^"'\s<>\\]*)`)
+	nextDataPattern = regexp.MustCompile(`(?s)<script id="__NEXT_DATA__" type="application/json">(.*?)</script>`)
 )
 
 // nextPageProps 取得下一个页面属性。
@@ -29,6 +29,54 @@ func nextPageProps(body string) map[string]any {
 	props, _ := decoded["props"].(map[string]any)
 	pageProps, _ := props["pageProps"].(map[string]any)
 	return pageProps
+}
+
+func heguoChapterLocked(chapter map[string]any) bool {
+	if value, ok := chapter["isCharge"].(bool); ok {
+		return value
+	}
+	value := strings.ToLower(strings.TrimSpace(duanjuFindString(chapter, "isCharge", "vip", "locked")))
+	return value == "1" || value == "true" || value == "yes"
+}
+
+func heguoChapterMedia(chapter map[string]any) []string {
+	video := duanjuFindMap(chapter, "chapterVideoVo")
+	if video == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var result []string
+	for _, key := range []string{"mp4", "mp4720p", "vodMp4Url", "m3u8", "m3u8720p"} {
+		candidate := strings.TrimSpace(duanjuFindString(video, key))
+		if !isProviderHTTPMediaURL(candidate) || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		result = append(result, candidate)
+	}
+	return result
+}
+
+func heguoPageChapterID(pageURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(pageURL))
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) < 3 || parts[len(parts)-3] != "episode" {
+		return ""
+	}
+	return strings.TrimSpace(parts[len(parts)-1])
+}
+
+func heguoChapterByID(pageProps map[string]any, chapterID string) map[string]any {
+	for _, entry := range duanjuFindList(pageProps, "chapterList") {
+		chapter, ok := entry.(map[string]any)
+		if ok && duanjuFindString(chapter, "chapterId", "chapter_id", "id") == chapterID {
+			return chapter
+		}
+	}
+	return nil
 }
 
 // heguoDramaFromBook 将河果响应节点转换为统一作品模型。
@@ -154,12 +202,18 @@ func (d *Downloader) fetchHeguoDetail(ctx context.Context, sourceID string) (Dra
 		if chapterID == "" {
 			continue
 		}
-		number := duanjuFindInt(chapter, "chapterNum", "sort", "index")
+		number := duanjuFindInt(chapter, "chapterIndex", "chapterNum", "sort", "index")
 		if number <= 0 {
 			number = index + 1
 		}
 		pageURL := base + "/episode/" + url.PathEscape(sourceID) + "/" + url.PathEscape(chapterID)
-		chapters = append(chapters, duanjuChapter(sourceHeguo, sourceID, number, title, "", pageURL, base+"/"))
+		videoURL := ""
+		if media := heguoChapterMedia(chapter); len(media) > 0 {
+			videoURL = media[0]
+		}
+		item := duanjuChapter(sourceHeguo, sourceID, number, title, videoURL, pageURL, base+"/")
+		item.VIP = heguoChapterLocked(chapter)
+		chapters = append(chapters, item)
 	}
 	if len(chapters) == 0 {
 		return drama, nil, errors.New("河果未返回可播放分集")
@@ -229,38 +283,38 @@ func (d *Downloader) resolveHeguoMedia(ctx context.Context, task Task) (provider
 	if pageURL == "" {
 		return providerMedia{}, errors.New("河果分集缺少播放页面，请刷新详情后重试")
 	}
+	chapterID := heguoPageChapterID(pageURL)
+	if chapterID == "" {
+		return providerMedia{}, errors.New("河果分集标识无效，请刷新详情后重试")
+	}
 	body, err := d.fetchProviderText(ctx, pageURL, base+"/")
 	if err != nil {
 		return providerMedia{}, err
 	}
-	address := ""
+	pageProps := nextPageProps(body)
+	if pageProps == nil {
+		return providerMedia{}, errors.New("河果播放页结构无法识别，请刷新详情后重试")
+	}
+	if returned := duanjuFindString(pageProps, "chapterId"); returned != "" && returned != chapterID {
+		return providerMedia{}, errors.New("河果返回了其他分集，已阻止播放错误剧集")
+	}
+	chapter := heguoChapterByID(pageProps, chapterID)
+	if chapter == nil {
+		return providerMedia{}, errors.New("河果播放页未返回当前分集，请刷新详情后重试")
+	}
+	candidates := heguoChapterMedia(chapter)
+	if len(candidates) == 0 {
+		if heguoChapterLocked(chapter) || task.Chapter.VIP {
+			return providerMedia{}, fmt.Errorf("河果第%s集为原站锁定分集，网页未返回该集媒体；已阻止复用其他集，请在河马官方应用完成授权", task.Chapter.EpisodeString(task.Index))
+		}
+		return providerMedia{}, errors.New("河果当前分集未返回有效播放地址，请刷新章节后重试")
+	}
 	var variants []providerMedia
-	seen := map[string]bool{}
-	if pageProps := nextPageProps(body); pageProps != nil {
-		if chapter := duanjuFindMap(pageProps, "chapterInfo"); chapter != nil {
-			if video := duanjuFindMap(chapter, "chapterVideoVo"); video != nil {
-				for _, key := range []string{"mp4", "mp4720p", "vodMp4Url"} {
-					if candidate := duanjuFindString(video, key); isProviderHTTPMediaURL(candidate) && !seen[candidate] {
-						seen[candidate] = true
-						if address == "" {
-							address = candidate
-						}
-						variants = append(variants, providerMedia{URL: candidate, Referer: pageURL})
-					}
-				}
-			}
-		}
-	}
-	if address == "" {
-		if matches := nextEpisodePattern.FindStringSubmatch(body); len(matches) > 1 {
-			address = strings.ReplaceAll(matches[1], `\/`, `/`)
-		}
-	}
-	if address == "" {
-		return providerMedia{}, errors.New("河果未返回有效播放地址，请刷新章节后重试")
+	for _, candidate := range candidates {
+		variants = append(variants, providerMedia{URL: candidate, Referer: pageURL})
 	}
 	return d.prepareWebProviderMedia(ctx, providerMedia{
-		URL:      address,
+		URL:      candidates[0],
 		Variants: variants,
 		Referer:  pageURL,
 	}, duanjuSourceName(source))

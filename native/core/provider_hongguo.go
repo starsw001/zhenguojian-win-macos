@@ -230,7 +230,8 @@ func (d *Downloader) resolveHongguoMediaRoutes(ctx context.Context, episode int,
 		weight int
 		read   func(context.Context, string) (providerMedia, error)
 	}{
-		{"新版 App", 4, d.resolveHongguoMobileV5Media},
+		{"当前 App 多线路", 8, d.resolveHongguoMobileV5Media},
+		{"开源 App SDK", 2, d.resolveHongguoOpenSDKMedia},
 		{"原 App 单集", 1, d.resolveHongguoAppMedia},
 		{"原 App 多线路", 3, d.resolveHongguoMultiMedia},
 	}

@@ -3,10 +3,10 @@ import os
 import platform
 import shutil
 import subprocess
-import uuid
 from pathlib import Path
 
-from app_build import BuildVariant, add_variant_argument, write_app_version
+from app_build import (BuildVariant, add_variant_argument, catalog_cache_epoch,
+                       standalone_linker_flags, write_app_version)
 from license_build import load_license_build, license_linker_flags, file_sha256
 import json
 
@@ -23,9 +23,7 @@ license_config = load_license_build(options.license_build_config) if options.pla
 app_version = write_app_version(root)
 if options.platform == 'windows' and options.license_build_receipt is None:
     raise SystemExit('Windows 授权构建必须指定独立 SDK 空间的 --license-build-receipt。')
-catalog_epoch = os.environ.get('CATALOG_CACHE_EPOCH') or uuid.uuid4().hex
-if not catalog_epoch.isascii() or not catalog_epoch.replace('-', '').replace('_', '').isalnum() or len(catalog_epoch) > 128:
-    raise SystemExit('CATALOG_CACHE_EPOCH 必须为不超过 128 个字符的 ASCII 字母、数字、连字符或下划线。')
+catalog_epoch = catalog_cache_epoch(os.environ.get('CATALOG_CACHE_EPOCH'))
 
 environment = os.environ.copy()
 environment.setdefault('GOPROXY', 'https://goproxy.cn,direct')
@@ -49,7 +47,7 @@ def build(goos, architecture, compiler, output, extra=None):
     if extra:
         build_env.update(extra)
     print('Building ' + str(output.relative_to(root)), flush=True)
-    flags = variant.linker_flags + ' -X duanjuapp/native/core.buildCatalogEpoch=' + catalog_epoch
+    flags = standalone_linker_flags(variant, app_version, catalog_epoch)
     if license_config is not None:
         flags += ' ' + license_linker_flags(license_config, app_version)
     subprocess.run([go, 'build', '-trimpath', '-buildmode=c-shared',

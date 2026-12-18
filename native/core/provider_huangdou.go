@@ -7,6 +7,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	huangdouBaseURL     = "https://tideember.cc"
+	huangdouBaseURL     = "https://seiopcc.icu"
 	huangdouVersion     = "2.0.0"
 	huangdouDeviceType  = "web"
 	huangdouPlatformKey = "7961beb44246e3012ce228d6b5ced05a"
@@ -128,6 +129,7 @@ func (c *huangdouAPIClient) call(ctx context.Context, path string, data map[stri
 		retries = 1
 	}
 	var lastErr error
+	hosts := huangdouHostCandidates(c.d, c.host)
 	for attempt := 0; attempt < retries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -139,16 +141,16 @@ func (c *huangdouAPIClient) call(ctx context.Context, path string, data map[stri
 				return ctx.Err()
 			}
 		}
-		lastErr = c.callOnce(ctx, path, data, out)
-		if lastErr == nil {
-			return nil
-		}
-		var apiErr *huangdouAPIError
-		if errors.As(lastErr, &apiErr) {
-			return lastErr
-		}
-		if c.host == huangdouBaseURL && c.d.cfg.HuangdouURL == "" {
-			c.host = "https://xqjurgek.top"
+		for _, host := range hosts {
+			c.host = host
+			lastErr = c.callOnce(ctx, path, data, out)
+			if lastErr == nil {
+				return nil
+			}
+			var apiErr *huangdouAPIError
+			if errors.As(lastErr, &apiErr) {
+				return lastErr
+			}
 		}
 	}
 	return lastErr
@@ -228,23 +230,30 @@ func (c *huangdouAPIClient) callOnce(ctx context.Context, path string, data map[
 		return err
 	}
 	body := append(append([]byte{}, iv...), cipherText...)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.host, "/")+"/api"+path, bytes.NewReader(body))
+	endpoint := strings.TrimRight(c.host, "/") + "/api" + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Origin", c.host)
-	req.Header.Set("Referer", c.host+"/home")
-	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Referer", c.host+"/")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("version", huangdouVersion)
 	req.Header.Set("deviceType", huangdouDeviceType)
+	req.Header.Set("X-Lang", "zh-CN")
+	req.Header.Set("deviceBrand", "")
+	req.Header.Set("deviceModel", "")
+	req.Header.Set("systemName", "")
+	req.Header.Set("systemVersion", "")
 	req.Header.Set("requestId", rid)
 	req.Header.Set("sessionId", c.sessionID)
 	resp, err := c.d.doPreparedCatalogRequest(req, 20*time.Second, func(prepared *http.Request) {
 		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-		signRaw := "Dart|" + c.sessionID + "|" + rid + "|" + timestamp + "|" + path
-		signSum := sha256.Sum256([]byte(signRaw))
+		signTarget := strings.TrimPrefix(strings.TrimPrefix(prepared.URL.String(), "https://"), "http://")
+		signRaw := "Dart|" + c.sessionID + "|" + rid + "|" + timestamp + "|" + signTarget
+		signSum := md5.Sum([]byte(signRaw))
 		prepared.Header.Set("time", timestamp)
 		prepared.Header.Set("sign", hex.EncodeToString(signSum[:])+"-"+timestamp)
 	})
@@ -381,7 +390,7 @@ func huangdouDramaFromMap(item map[string]any) Drama {
 		}
 	}
 	category := firstNonEmpty(mapString(item, "category", "category_name", "categoryName"), "未分类")
-	return Drama{VIP: huangdouVIPFlag(item), ID: providerDramaID(sourceHuangdou, sourceID), Source: sourceHuangdou, SourceID: sourceID, Title: title, Name: title, Desc: firstNonEmpty(mapString(item, "description"), mapString(item, "summary")), Intro: firstNonEmpty(mapString(item, "description"), mapString(item, "summary")), Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "tideember.cc", Remark: remark, TotalEpisode: mapString(item, "episode_count"), EpisodeCount: mapString(item, "episode_count"), Tags: mapStringSlice(item, "tags"), ReleaseStatus: releaseStatus, Heat: mapString(item, "hot_rate"), Views: normalizeViews(mapString(item, "click")), OnlineDate: providerReleaseDate(mapString(item, "issue_date"))}
+	return Drama{VIP: huangdouVIPFlag(item), ID: providerDramaID(sourceHuangdou, sourceID), Source: sourceHuangdou, SourceID: sourceID, Title: title, Name: title, Desc: firstNonEmpty(mapString(item, "description"), mapString(item, "summary")), Intro: firstNonEmpty(mapString(item, "description"), mapString(item, "summary")), Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "黄豆", Remark: remark, TotalEpisode: mapString(item, "episode_count"), EpisodeCount: mapString(item, "episode_count"), Tags: mapStringSlice(item, "tags"), ReleaseStatus: releaseStatus, Heat: mapString(item, "hot_rate"), Views: normalizeViews(mapString(item, "click")), OnlineDate: providerReleaseDate(mapString(item, "issue_date"))}
 }
 
 // huangdouDataMap 从黄豆接口响应中提取数据映射。

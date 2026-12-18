@@ -67,3 +67,41 @@ func TestLinkedDataDirectory(t *testing.T) {
 		t.Fatal("linked data accepted")
 	}
 }
+
+func TestSystemManagedMobileLinks(t *testing.T) {
+	for _, path := range []string{"/data/data", "/data/user/0", "/data/user/10", "/data/user_de/0"} {
+		if !systemManagedLink("android", path) {
+			t.Fatal(path)
+		}
+	}
+	for _, path := range []string{"/data/user", "/data/user/a", "/data/user/0/package", "/data/local", "/var"} {
+		if systemManagedLink("android", path) {
+			t.Fatal(path)
+		}
+	}
+	if !systemManagedLink("ios", "/var") || systemManagedLink("ios", "/var/mobile") || systemManagedLink("windows", "/var") {
+		t.Fatal("wrong mobile system link classification")
+	}
+}
+
+func TestAllowedSystemAncestorKeepsApplicationLinksBlocked(t *testing.T) {
+	root, actual := t.TempDir(), t.TempDir()
+	system := filepath.Join(root, "system-user")
+	if err := os.Symlink(actual, system); err != nil {
+		t.Skip("system does not permit symlink creation", err)
+	}
+	files := filepath.Join(system, "package", "files")
+	if err := os.MkdirAll(filepath.Join(actual, "package", "files"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := noLinks(files, func(path string) bool { return path == system }); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(actual, "package", "linked")
+	if err := os.Symlink(t.TempDir(), linked); err != nil {
+		t.Skip("system does not permit nested symlink creation", err)
+	}
+	if err := noLinks(filepath.Join(system, "package", "linked"), func(path string) bool { return path == system }); err == nil {
+		t.Fatal("application link accepted")
+	}
+}

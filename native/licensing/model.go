@@ -17,6 +17,7 @@ import (
 
 const Protocol = "guoapp-license-v1"
 const DownloadLicenseCategory = 1
+const MaximumRenewalMonths = 1200
 
 type Envelope struct {
 	Payload   string `json:"payload"`
@@ -52,25 +53,26 @@ type ActivationPermit struct {
 }
 
 type Lease struct {
-	CredentialSalt  string `json:"credentialSalt,omitempty"`
-	LicenseEdition  string `json:"licenseEdition"`
-	Category        int    `json:"category"`
-	Protocol        string `json:"protocol"`
-	LicenseID       string `json:"licenseId"`
-	DistributionID  string `json:"distributionId"`
-	Edition         string `json:"edition"`
-	DeviceHash      string `json:"deviceHash"`
-	Nonce           string `json:"nonce"`
-	Status          string `json:"status"`
-	IssuedAt        int64  `json:"issuedAt"`
-	ActivatedAt     int64  `json:"firstActivatedAt"`
-	ExpiresAt       int64  `json:"expiresAt"`
-	RefreshAt       int64  `json:"refreshAt"`
-	Months          int    `json:"months"`
-	Username        string `json:"username,omitempty"`
-	LicenseKey      string `json:"licenseKey,omitempty"`
-	RenewalRevision int64  `json:"renewalRevision,omitempty"`
-	TermStartedAt   int64  `json:"termStartedAt,omitempty"`
+	CredentialSalt    string `json:"credentialSalt,omitempty"`
+	LicenseEdition    string `json:"licenseEdition"`
+	Category          int    `json:"category"`
+	Protocol          string `json:"protocol"`
+	LicenseID         string `json:"licenseId"`
+	DistributionID    string `json:"distributionId"`
+	Edition           string `json:"edition"`
+	DeviceHash        string `json:"deviceHash"`
+	Nonce             string `json:"nonce"`
+	Status            string `json:"status"`
+	IssuedAt          int64  `json:"issuedAt"`
+	ActivatedAt       int64  `json:"firstActivatedAt"`
+	ExpiresAt         int64  `json:"expiresAt"`
+	RefreshAt         int64  `json:"refreshAt"`
+	Months            int    `json:"months"`
+	Username          string `json:"username,omitempty"`
+	LicenseKey        string `json:"licenseKey,omitempty"`
+	TermPolicyVersion int    `json:"termPolicyVersion,omitempty"`
+	RenewalRevision   int64  `json:"renewalRevision,omitempty"`
+	TermStartedAt     int64  `json:"termStartedAt,omitempty"`
 }
 
 type Event struct {

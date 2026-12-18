@@ -360,7 +360,14 @@ func (m *Manager) readLease(envelope Envelope, nonce string) (Lease, error) {
 	if lease.Category != DownloadLicenseCategory {
 		return lease, errors.New("许可证类别不匹配：本软件仅支持下载类许可证")
 	}
-	if lease.Protocol != Protocol || lease.LicenseID == "" || lease.Username != m.currentUsername() || lease.DistributionID != m.distribution.DistributionID || lease.Edition != m.config.Edition || lease.DeviceHash != m.device || lease.Months < 1 || lease.Months > 12 || lease.ActivatedAt <= 0 || lease.IssuedAt < lease.ActivatedAt || lease.ExpiresAt <= lease.ActivatedAt || nonce != "" && lease.Nonce != nonce || lease.LicenseKey != "" && (lease.Status != "active" || !displayLicenseKey.MatchString(lease.LicenseKey)) {
+	limit := 12
+	if lease.TermPolicyVersion == 2 {
+		limit = MaximumRenewalMonths
+	}
+	if lease.TermPolicyVersion < 0 || lease.TermPolicyVersion > 2 {
+		return lease, errors.New("不支持的许可证期限规则，请升级客户端")
+	}
+	if lease.Protocol != Protocol || lease.LicenseID == "" || lease.Username != m.currentUsername() || lease.DistributionID != m.distribution.DistributionID || lease.Edition != m.config.Edition || lease.DeviceHash != m.device || lease.Months < 1 || lease.Months > limit || lease.ActivatedAt <= 0 || lease.IssuedAt < lease.ActivatedAt || lease.ExpiresAt <= lease.ActivatedAt || nonce != "" && lease.Nonce != nonce || lease.LicenseKey != "" && (lease.Status != "active" || !displayLicenseKey.MatchString(lease.LicenseKey)) {
 		return lease, errors.New("许可证不属于本机、当前分发或有效期无效")
 	}
 	if lease.Status != "active" && lease.Status != "expired" && lease.Status != "revoked" && lease.Status != "password_reset" {
@@ -372,7 +379,7 @@ func (m *Manager) readLease(envelope Envelope, nonce string) (Lease, error) {
 			return lease, errors.New("首次激活期限超过发布者许可")
 		}
 	} else {
-		if lease.RenewalRevision < 0 || lease.TermStartedAt <= lease.ActivatedAt || lease.ExpiresAt > addLicenseMonths(time.Unix(lease.IssuedAt, 0), 12).Unix() {
+		if lease.RenewalRevision < 0 || (lease.TermStartedAt < lease.ActivatedAt || lease.TermPolicyVersion != 2 && lease.TermStartedAt == lease.ActivatedAt) || lease.ExpiresAt > addLicenseMonths(time.Unix(lease.IssuedAt, 0), limit).Unix() {
 			return lease, errors.New("续期版本或期限无效")
 		}
 		anchor = lease.TermStartedAt
@@ -711,6 +718,7 @@ func (m *Manager) refresh(key string) {
 	body := map[string]any{"protocol": Protocol, "distributionId": m.distribution.DistributionID, "username": m.currentUsername(), "edition": m.config.Edition, "version": m.config.Version, "deviceHash": m.device, "nonce": nonce, "lease": m.state.Lease}
 	if strings.HasSuffix(m.config.VerifyPath, "-account") && strings.HasSuffix(m.config.ActivatePath, "-account") {
 		body["renewalVersion"] = 1
+		body["termPolicyVersion"] = 2
 	}
 	if key != "" {
 		path = m.config.ActivatePath
@@ -742,7 +750,8 @@ func (m *Manager) refresh(key string) {
 	if old, err := m.readLease(previous.Lease, ""); err == nil && (key == "" || old.LicenseID == lease.LicenseID || m.distribution.AccountMode != "universal") {
 		sameTerm := lease.RenewalRevision == old.RenewalRevision && lease.ExpiresAt == old.ExpiresAt && lease.TermStartedAt == old.TermStartedAt && lease.Months == old.Months
 		renewed := lease.RenewalRevision > old.RenewalRevision && lease.TermStartedAt >= old.ExpiresAt && lease.ExpiresAt > old.ExpiresAt
-		if lease.ActivatedAt != old.ActivatedAt || lease.LicenseID != old.LicenseID || !sameTerm && !renewed || lease.LicenseKey != "" && old.LicenseKey != "" && lease.LicenseKey != old.LicenseKey {
+		adjusted := lease.TermPolicyVersion == 2 && lease.RenewalRevision > old.RenewalRevision && lease.IssuedAt >= old.IssuedAt
+		if lease.ActivatedAt != old.ActivatedAt || lease.LicenseID != old.LicenseID || !sameTerm && !renewed && !adjusted || lease.LicenseKey != "" && old.LicenseKey != "" && lease.LicenseKey != old.LicenseKey {
 			m.message = "许可证首次激活或续期版本与服务端签名不一致"
 			return
 		}

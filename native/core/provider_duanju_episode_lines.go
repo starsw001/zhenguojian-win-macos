@@ -9,7 +9,7 @@ import (
 
 var maccmsEpisodeRoutes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)/(?:index\.php/)?vod/play/id/(\d+)/sid/(\d+)/nid/(\d+)(?:[./]|$)`),
-	regexp.MustCompile(`(?i)/(?:play|vodplay|zywplay|xzyxpy)/(\d+)-(\d+)-(\d+)(?:[./]|$)`),
+	regexp.MustCompile(`(?i)/(?:play|vodplay|zywplay|hspy|xzyxpy)/(\d+)-(\d+)-(\d+)(?:[./]|$)`),
 }
 var maccmsCompilationTitle = regexp.MustCompile(`全集|全剧|完整版|合集|合辑`)
 
@@ -18,6 +18,9 @@ func maccmsEpisodeRoute(address string) (string, string, bool) {
 	parsed, err := url.Parse(address)
 	if err != nil {
 		return "", "", false
+	}
+	if match := piguoEpisodePath.FindStringSubmatch(parsed.Path); len(match) == 4 {
+		return match[1], match[3], true
 	}
 	for _, pattern := range maccmsEpisodeRoutes {
 		if match := pattern.FindStringSubmatch(parsed.Path); len(match) == 4 {
@@ -50,14 +53,14 @@ func maccmsSelectEpisodeLine(episodes []providerEpisode, sourceID string) []prov
 		values := groups[line]
 		numbered := 0
 		for _, episode := range values {
-			if episodeIndex(episode.Title, 0) > 0 {
+			if explicitRouteEpisode(episode.Title) > 0 {
 				numbered++
 			}
 		}
 		seen := map[int]bool{}
 		var selected []providerEpisode
 		for _, episode := range values {
-			number := episodeIndex(episode.Title, 0)
+			number := explicitRouteEpisode(episode.Title)
 			if number <= 0 && maccmsCompilationTitle.MatchString(episode.Title) && numbered > 0 {
 				continue
 			}

@@ -41,6 +41,8 @@ void main() {
           home: Scaffold(body: AppAboutDialog(repository: repo)),
         ),
       );
+      expect(find.byKey(const ValueKey('about-version')), findsOneWidget);
+      expect(find.text(appVersion), findsOneWidget);
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
       expect(find.text('暂无正式发布'), findsOneWidget);

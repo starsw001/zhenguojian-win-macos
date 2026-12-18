@@ -10,6 +10,68 @@ bool _validShowFolder(String folder) {
       !components.last.contains(':');
 }
 
+const _dramaCoverExtensions = <String>[
+  '.jpg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+  '.heic',
+];
+
+Future<String?> _dramaCoverExtension(File file) async {
+  try {
+    final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file ||
+        stat.size < 12 ||
+        stat.size > 20 * 1024 * 1024) {
+      return null;
+    }
+    final handle = await file.open();
+    late List<int> header;
+    try {
+      header = await handle.read(16);
+    } finally {
+      await handle.close();
+    }
+    if (header.length >= 3 &&
+        header[0] == 0xff &&
+        header[1] == 0xd8 &&
+        header[2] == 0xff) {
+      return '.jpg';
+    }
+    if (header.length >= 8 &&
+        header[0] == 0x89 &&
+        String.fromCharCodes(header.sublist(1, 4)) == 'PNG' &&
+        header[4] == 0x0d &&
+        header[5] == 0x0a &&
+        header[6] == 0x1a &&
+        header[7] == 0x0a) {
+      return '.png';
+    }
+    if (header.length >= 6) {
+      final signature = String.fromCharCodes(header.sublist(0, 6));
+      if (signature == 'GIF87a' || signature == 'GIF89a') return '.gif';
+    }
+    if (header.length >= 12 &&
+        String.fromCharCodes(header.sublist(0, 4)) == 'RIFF' &&
+        String.fromCharCodes(header.sublist(8, 12)) == 'WEBP') {
+      return '.webp';
+    }
+    if (header.length >= 12 &&
+        String.fromCharCodes(header.sublist(4, 8)) == 'ftyp') {
+      final brand = String.fromCharCodes(header.sublist(8, 12));
+      if (brand == 'avif' || brand == 'avis') return '.avif';
+      if ({'heic', 'heix', 'hevc', 'hevx', 'mif1'}.contains(brand)) {
+        return '.heic';
+      }
+    }
+  } on FileSystemException {
+    return null;
+  }
+  return null;
+}
+
 String embySpecialNfo(LocalMediaItem item, int number) =>
     '<?xml version="1.0" encoding="utf-8"?>\n<episodedetails>'
     '<title>${xmlText(item.drama.title)} · 合并第 ${item.episodes.first}–${item.episodes.last} 集</title>'
@@ -19,6 +81,87 @@ String embySpecialNfo(LocalMediaItem item, int number) =>
     '<uniqueid type="zhenguoshang" default="true">${xmlText(item.special ? item.id : 'special-${item.id}')}</uniqueid></episodedetails>\n';
 
 extension MediaExportOperations on MediaLibrary {
+  Future<void> _saveDramaCover(Drama drama, String show) async {
+    final currentDrama = repository.catalogUpdates.current(drama);
+    if (currentDrama.cover.trim().isEmpty) return;
+    if (root == null || !_validShowFolder(show)) {
+      throw AppFailure('剧集封面目录无效');
+    }
+    final directory = Directory(path.join(root!, show));
+    await directory.create(recursive: true);
+    final title = _safeName(drama.title);
+    for (final extension in _dramaCoverExtensions) {
+      final candidate = File(path.join(directory.path, '$title$extension'));
+      final type = await FileSystemEntity.type(
+        candidate.path,
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.notFound) continue;
+      if (type != FileSystemEntityType.file) {
+        throw AppFailure('同名封面路径不是普通文件，未覆盖');
+      }
+      if (await _dramaCoverExtension(candidate) == extension) return;
+      throw AppFailure('同名封面文件格式无效，未覆盖');
+    }
+    final cached = File(await repository.cover(currentDrama));
+    final extension = await _dramaCoverExtension(cached);
+    if (extension == null) throw AppFailure('站源未返回有效封面图片');
+    final target = File(path.join(directory.path, '$title$extension'));
+    await _exportParentDirectories(target);
+    final type = await FileSystemEntity.type(target.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      if (type == FileSystemEntityType.file &&
+          await _dramaCoverExtension(target) == extension) {
+        return;
+      }
+      throw AppFailure('同名封面路径已存在，未覆盖');
+    }
+    final temporary = File('${target.path}.writing');
+    final temporaryType = await FileSystemEntity.type(
+      temporary.path,
+      followLinks: false,
+    );
+    if (temporaryType == FileSystemEntityType.file) {
+      await temporary.delete();
+    } else if (temporaryType != FileSystemEntityType.notFound) {
+      throw AppFailure('封面临时路径不是普通文件');
+    }
+    try {
+      final output = await temporary.open(mode: FileMode.write);
+      var copied = 0;
+      try {
+        await for (final block in cached.openRead()) {
+          _check();
+          copied += block.length;
+          if (copied > 20 * 1024 * 1024) {
+            throw AppFailure('封面文件超过 20 MB，已停止保存');
+          }
+          await output.writeFrom(block);
+        }
+        await output.flush();
+      } finally {
+        await output.close();
+      }
+      if (copied < 12 || await _dramaCoverExtension(temporary) != extension) {
+        throw AppFailure('封面复制后校验失败');
+      }
+      final current = await FileSystemEntity.type(
+        target.path,
+        followLinks: false,
+      );
+      if (current == FileSystemEntityType.notFound) {
+        await temporary.rename(target.path);
+      } else if (current == FileSystemEntityType.file &&
+          await _dramaCoverExtension(target) == extension) {
+        await temporary.delete();
+      } else {
+        throw AppFailure('保存封面时同名路径发生变化，未覆盖');
+      }
+    } finally {
+      if (await temporary.exists()) await temporary.delete();
+    }
+  }
+
   Future<List<Directory>> _exportParentDirectories(File file) async {
     if (root == null) return const [];
     final base = path.normalize(path.absolute(root!));

@@ -136,8 +136,12 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 		fhttp.HeaderOrderKey:        {"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests", "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user", "sec-fetch-dest", "referer", "accept-encoding", "accept-language", "cookie"},
 	}
 	if duanjuSourceForHost(request.URL.Hostname()) == sourcePiguo {
-		headers["sec-ch-ua-platform"] = []string{`"Windows"`}
-		headers["user-agent"] = []string{firstNonEmpty(request.Header.Get("User-Agent"), piguoBrowserUserAgent)}
+		userAgent := firstNonEmpty(request.Header.Get("User-Agent"), piguoBrowserUserAgent)
+		secChUa, secChUaMobile, secChUaPlatform := piguoBrowserClientHints(userAgent)
+		headers["sec-ch-ua"] = []string{firstNonEmpty(request.Header.Get("Sec-CH-UA"), secChUa)}
+		headers["sec-ch-ua-mobile"] = []string{firstNonEmpty(request.Header.Get("Sec-CH-UA-Mobile"), secChUaMobile)}
+		headers["sec-ch-ua-platform"] = []string{firstNonEmpty(request.Header.Get("Sec-CH-UA-Platform"), secChUaPlatform)}
+		headers["user-agent"] = []string{userAgent}
 	}
 	if mode := request.Header.Get("Sec-Fetch-Mode"); mode != "" && mode != "navigate" {
 		headers["accept"] = []string{firstNonEmpty(request.Header.Get("Accept"), "*/*")}
@@ -159,6 +163,36 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 		headers["sec-fetch-site"] = []string{"cross-site"}
 	}
 	return headers
+}
+
+func piguoBrowserClientHints(userAgent string) (string, string, string) {
+	version := "150"
+	if marker := strings.Index(userAgent, "Chrome/"); marker >= 0 {
+		value := userAgent[marker+len("Chrome/"):]
+		if end := strings.IndexByte(value, '.'); end > 0 {
+			value = value[:end]
+		}
+		if value != "" && strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+			version = value
+		}
+	}
+	brand := "Google Chrome"
+	if strings.Contains(userAgent, "; wv)") || strings.Contains(userAgent, " Version/4.0 ") {
+		brand = "Android WebView"
+	}
+	mobile := "?0"
+	platform := `"Windows"`
+	switch {
+	case strings.Contains(userAgent, "Android"):
+		mobile, platform = "?1", `"Android"`
+	case strings.Contains(userAgent, "iPhone") || strings.Contains(userAgent, "iPad"):
+		mobile, platform = "?1", `"iOS"`
+	case strings.Contains(userAgent, "Macintosh"):
+		platform = `"macOS"`
+	case strings.Contains(userAgent, "Linux"):
+		platform = `"Linux"`
+	}
+	return fmt.Sprintf(`"Chromium";v="%s", "%s";v="%s", "Not_A Brand";v="24"`, version, brand, version), mobile, platform
 }
 
 // standardBrowserHeaders 为请求补齐通用浏览器头字段。

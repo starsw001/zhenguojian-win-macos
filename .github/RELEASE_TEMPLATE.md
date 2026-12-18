@@ -12,6 +12,12 @@
 - 解压后双击 `zhenguoshang.exe` / `hongguoshang.exe`
 - 若被 SmartScreen 拦截：更多信息 → 仍要运行
 
+**Android（ARM64）**
+- `zhenguoshang-*-arm64-v8a.apk`：真果赏
+- `hongguoshang-*-arm64-v8a.apk`：红果赏
+- Android 客户端检查到新版后会打开本发布页，由用户下载对应 APK 并确认系统安装；不会静默安装或覆盖。
+- 手动发布时应同时上传两个 APK 与 `SHA256SUMS.txt`，否则 Android 用户只能看到版本提示，无法从发布页取得对应安装包。
+
 **macOS（12+，Apple Silicon / Intel 通用）**
 - 解压后终端执行一次（去掉网络下载隔离标记）：
   `xattr -cr 真果赏.app`（红果赏对应 `红果赏.app`）

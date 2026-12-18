@@ -77,8 +77,7 @@ func TestYeguoAPIClientUsesRouteMethods(t *testing.T) {
 	}
 }
 
-// TestResolveYeguoMediaKeepsCodecAlternatives 验证「Resolve Yeguo Media Keeps Codec Alternatives」回归场景。
-func TestResolveYeguoMediaKeepsCodecAlternatives(t *testing.T) {
+func TestResolveYeguoMediaKeepsFourPlaybackLines(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/api/playlet/play" {
 			t.Fatalf("unexpected route: %s", request.URL.Path)
@@ -90,7 +89,7 @@ func TestResolveYeguoMediaKeepsCodecAlternatives(t *testing.T) {
 			t.Fatalf("wrong yeguo playback request: %s", request.Form.Encode())
 		}
 		response.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(response, `{"status":"1","data":{"playlet_id":"123","id":"456","episode_sort":"7","episode_duration":"12.5","resolution":"1920x1080","video_url":"https://media.example.test/h264.mp4","video_url_h265":"https://media.example.test/h265.mp4"}}`)
+		_, _ = io.WriteString(response, `{"status":"1","data":{"playlet_id":"123","id":"456","episode_sort":"7","episode_duration":"12.5","resolution":"1920x1080","video_lines":[{"name":"线路1","url":"https://media.example.test/line1.mp4"},{"name":"线路2","url":"https://media.example.test/line2.mp4"},{"name":"线路3","url":"https://media.example.test/line3.mp4"},{"name":"线路4","url":"https://media.example.test/line4.mp4"}],"video_url":"https://media.example.test/line1.mp4","video_url_h265":"https://media.example.test/h265.mp4"}}`)
 	}))
 	defer server.Close()
 
@@ -106,13 +105,15 @@ func TestResolveYeguoMediaKeepsCodecAlternatives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if media.URL != "https://media.example.test/h264.mp4" || len(media.Variants) != 2 ||
-		media.Variants[0].URL != "https://media.example.test/h264.mp4" ||
-		media.Variants[1].URL != "https://media.example.test/h265.mp4" {
+	if media.URL != "https://media.example.test/line1.mp4" || len(media.Variants) != 4 ||
+		media.Variants[0].URL != "https://media.example.test/line1.mp4" ||
+		media.Variants[1].URL != "https://media.example.test/line2.mp4" ||
+		media.Variants[2].URL != "https://media.example.test/line3.mp4" ||
+		media.Variants[3].URL != "https://media.example.test/line4.mp4" {
 		t.Fatalf("yeguo alternatives were not preserved: %+v", media)
 	}
 	choices := nativePlaybackChoices(media, 0)
-	if len(choices.media) != 2 {
+	if len(choices.media) != 4 {
 		t.Fatalf("playback choices lost yeguo alternatives: %+v", choices.media)
 	}
 }

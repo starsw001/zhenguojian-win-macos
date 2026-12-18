@@ -70,15 +70,18 @@ func TestProviderSourceParsesTextFixturesAndRejectsMismatchedIdentity(t *testing
 
 // TestYeguoDomainAliasesAndDefaultEndpoint 验证「Yeguo Domain Aliases And Default Endpoint」回归场景。
 func TestYeguoDomainAliasesAndDefaultEndpoint(t *testing.T) {
-	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceYeguo); got != "https://analyze.buxefaex.cc" {
+	if got := (&Downloader{cfg: defaultConfig()}).providerBaseURL(sourceYeguo); got != "https://yeguodj.com" {
 		t.Fatalf("unexpected default yeguo endpoint: %s", got)
 	}
 	for _, address := range []string{
+		"https://yeguodj.com/",
+		"https://www.yeguodj.com/",
 		"https://analyze.buxefaex.cc/",
 		"https://some-line.buxefaex.cc/drama/video/1/",
 		"https://some-backup.fzchosdi.cc/drama/video/1/",
+		"https://02e63b.fdeizvfw.cc/drama/video/1/",
+		"https://ygdj37.com/",
 		"https://delta.ygrwdsgt.cc/",
-		"https://yeguodj.com/",
 		"https://ygdj7.com/",
 	} {
 		if got := providerSourceForURL(address); got != sourceYeguo {
@@ -87,6 +90,8 @@ func TestYeguoDomainAliasesAndDefaultEndpoint(t *testing.T) {
 	}
 	for _, alias := range []string{
 		"analyze.buxefaex.cc",
+		"02e63b.fdeizvfw.cc",
+		"ygdj37.com",
 		"delta.ygrwdsgt.cc",
 		"yeguodj.com",
 		"ygdj7.com",
@@ -95,25 +100,52 @@ func TestYeguoDomainAliasesAndDefaultEndpoint(t *testing.T) {
 			t.Fatalf("yeguo source alias was not canonicalized: %s -> %s", alias, got)
 		}
 	}
+	if !isYeguoActiveSite("https://yeguodj.com") || !isYeguoActiveSite("https://www.yeguodj.com") ||
+		!isYeguoActiveSite("https://02e63b.fdeizvfw.cc") || isYeguoActiveSite("https://ygdj37.com") {
+		t.Fatal("current yeguo domains must be eligible for configuration discovery")
+	}
+	access := parseYeguoPublicConfiguration(`const config={version:"v0",mode:"CBC",padding:"Pkcs7",key:"2acf7e91e9864673",iv:"1c29882d3ddfcfd6",sign_key:"5589d41f92a597d016b037ac37db243d"}`)
+	if access == nil || string(access.key) != "2acf7e91e9864673" || string(access.iv) != "1c29882d3ddfcfd6" || string(access.signKey) != "5589d41f92a597d016b037ac37db243d" {
+		t.Fatalf("current yeguo public configuration was not parsed: %+v", access)
+	}
 }
 
 // TestYeguoTransitPageDiscoversCurrentLineDomains 验证「Yeguo Transit Page Discovers Current Line Domains」回归场景。
 func TestYeguoTransitPageDiscoversCurrentLineDomains(t *testing.T) {
-	encoded := base64.StdEncoding.EncodeToString([]byte(`<script>
-words = 'abandon,ability,analyze,chair'.split(',');
-lineAry = Vx.map(Vx.range(1, 3), function () { return location.protocol + '//' + words.random() + '.buxefaex.cc' });
-backupLine = Vx.map(Vx.range(1, 3), function () { return location.protocol + '//' + words.random() + '.fzchosdi.cc'; });
-</script>`))
-	sites := yeguoTransitSites(`<script>document.write(Base64.decode("` + encoded + `"));</script>`)
-	want := []string{"https://analyze.buxefaex.cc", "https://ability.buxefaex.cc", "https://abandon.buxefaex.cc", "https://analyze.fzchosdi.cc"}
-	for _, site := range want {
-		found := false
-		for _, candidate := range sites {
-			found = found || candidate == site
+	publications := yeguoPublicationSites(`<a href="https://ygdj37.com">最新地址</a><a href="https://yeguodj.com">永久入口</a>`)
+	if len(publications) != 1 || publications[0] != "https://ygdj37.com" {
+		t.Fatalf("latest publication address was not parsed: %v", publications)
+	}
+	sites := yeguoTransitSites(`<a href="https://02e63b.fdeizvfw.cc">线路一</a>
+<a href="https://a74af3.fdeizvfw.cc">线路二</a>
+<a href="https://a5f629.fdeizvfw.cc">线路三</a>
+<a href="https://ignored.fdeizvfw.cc">额外线路</a>`)
+	want := []string{"https://02e63b.fdeizvfw.cc", "https://a74af3.fdeizvfw.cc", "https://a5f629.fdeizvfw.cc"}
+	if len(sites) != len(want) {
+		t.Fatalf("unexpected yeguo line count: %v", sites)
+	}
+	for index := range want {
+		if sites[index] != want[index] {
+			t.Fatalf("wrong yeguo line order: %v", sites)
 		}
-		if !found {
-			t.Fatalf("transit discovery missed %s in %v", site, sites)
+	}
+}
+
+func TestYeguoPublicationDiscoveryReturnsThreeCurrentSites(t *testing.T) {
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "yeguodj.com":
+			return sourceFixtureResponse(request, http.StatusOK, `<a href="https://ygdj37.com">野果最新地址</a>`), nil
+		case "ygdj37.com":
+			return sourceFixtureResponse(request, http.StatusOK, `<a href="https://02e63b.fdeizvfw.cc">线路一</a><a href="https://a74af3.fdeizvfw.cc">线路二</a><a href="https://a5f629.fdeizvfw.cc">线路三</a>`), nil
+		default:
+			return nil, fmt.Errorf("unexpected yeguo publication request: %s", request.URL)
 		}
+	})
+	sites := d.yeguoClient().discoverTransitSites(context.Background())
+	want := []string{"https://02e63b.fdeizvfw.cc", "https://a74af3.fdeizvfw.cc", "https://a5f629.fdeizvfw.cc"}
+	if !reflect.DeepEqual(sites, want) {
+		t.Fatalf("wrong publication lines: got %v want %v", sites, want)
 	}
 }
 

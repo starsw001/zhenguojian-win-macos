@@ -67,6 +67,7 @@ class HongguoCatalogFilters extends StatelessWidget {
           category: selected,
           onCategory: onCategory,
           onRetry: onRetry,
+          collapseOnAndroid: true,
         ),
       ],
     );

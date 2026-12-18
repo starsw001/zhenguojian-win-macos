@@ -14,13 +14,18 @@ import (
 var errSoraniLoginRequired = errors.New("青空需要登录，请到站源管理 → 青空 → 登录青空账号；没有账号请先到源站注册。")
 
 type soraniAccountSession struct {
-	Token        string `json:"accessToken"`
-	RefreshToken string `json:"refreshToken"`
-	Cookie       string `json:"cookie,omitempty"`
-	UserAgent    string `json:"userAgent,omitempty"`
-	Name         string `json:"name,omitempty"`
-	jar          http.CookieJar
-	epoch        uint64
+	Token           string `json:"accessToken"`
+	RefreshToken    string `json:"refreshToken"`
+	Cookie          string `json:"cookie,omitempty"`
+	UserAgent       string `json:"userAgent,omitempty"`
+	SecChUa         string `json:"secChUa,omitempty"`
+	SecChUaMobile   string `json:"secChUaMobile,omitempty"`
+	SecChUaPlatform string `json:"secChUaPlatform,omitempty"`
+	BrowserURL      string `json:"browserUrl,omitempty"`
+	BrowserHTML     string `json:"browserHtml,omitempty"`
+	Name            string `json:"name,omitempty"`
+	jar             http.CookieJar
+	epoch           uint64
 }
 
 func soraniNeedsLogin(message string) bool {

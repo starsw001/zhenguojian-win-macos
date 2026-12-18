@@ -21,6 +21,8 @@ type nativeCollectionMedia struct {
 	Kind  string      `json:"kind"`
 }
 
+var nativeTrashCollectionFolders = nativeTrashCollectionFoldersPlatform
+
 // nativeCollectionPath 取得下载合集对应的本地目录。
 func nativeCollectionPath(root, relative string) (string, error) {
 	relative = strings.ReplaceAll(relative, "\\", "/")
@@ -83,10 +85,8 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 		parts := strings.Split(strings.ReplaceAll(folder, "\\", "/"), "/")
 		return len(parts) == 2 && parts[0] == "exports" && strings.HasSuffix(parts[1], suffix)
 	}
-	allowed := map[string]bool{}
 	folders := map[string]bool{}
-	files := map[string]string{}
-	addFile := func(relative string, remove bool) error {
+	addFile := func(relative string) error {
 		full, err := nativeCollectionPath(root, relative)
 		if err != nil {
 			return err
@@ -96,10 +96,6 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		allowed[filepath.Clean(full)] = true
-		if remove {
-			files[filepath.Clean(full)] = relative
-		}
 		return nil
 	}
 	for _, record := range records {
@@ -107,7 +103,7 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 			if !nativePublishedName(record.nativeDownloadJob, record.PublishedFile) {
 				return result, errors.New("合集成品归属不匹配，已保留文件")
 			}
-			if err := addFile(record.PublishedFile, false); err != nil {
+			if err := addFile(record.PublishedFile); err != nil {
 				return result, err
 			}
 			folders[filepath.Dir(filepath.Join(root, filepath.FromSlash(record.PublishedFile)))] = true
@@ -164,7 +160,7 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 			} else {
 				return result, errors.New("合集包含未知媒体类型，已保留记录")
 			}
-			if err := addFile(relative, true); err != nil {
+			if err := addFile(relative); err != nil {
 				return result, err
 			}
 			if item.Kind == "merged" {
@@ -222,7 +218,7 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 			}
 		}
 	}
-	directories := map[string]bool{}
+	ordered := []string{}
 	for folder := range folders {
 		relative, err := filepath.Rel(root, folder)
 		if err != nil {
@@ -241,19 +237,29 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 			if entry.Type()&os.ModeSymlink != 0 {
 				return errors.New("合集目录包含链接，已保留文件")
 			}
-			if entry.IsDir() {
-				directories[file] = true
-				return nil
-			}
-			if !allowed[filepath.Clean(file)] {
-				return fmt.Errorf("合集目录仍有未登记文件 %s，已保留文件和任务，请先手动处理", filepath.Base(file))
-			}
 			return nil
 		})
 		if err != nil {
 			return result, err
 		}
+		ordered = append(ordered, folder)
 	}
+	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) < len(ordered[j]) })
+	topLevel := ordered[:0]
+	for _, folder := range ordered {
+		nested := false
+		for _, parent := range topLevel {
+			relative, err := filepath.Rel(parent, folder)
+			if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			topLevel = append(topLevel, folder)
+		}
+	}
+	ordered = topLevel
 	for _, record := range records {
 		if record.State == "queued" || record.State == "downloading" {
 			if err := manager.control(record.ID, "pause"); err != nil {
@@ -281,17 +287,11 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	for full, relative := range files {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		checked, err := nativeCollectionPath(root, relative)
-		if err != nil || checked != full {
-			return result, errors.New("删除前媒体路径发生变化，已保留记录")
-		}
-		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-			return result, fmt.Errorf("视频正在使用或无法删除，任务记录已保留，请退出播放后重试：%w", err)
-		}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := nativeTrashCollectionFolders(ordered); err != nil {
+		return result, err
 	}
 	for _, record := range records {
 		relative, err := filepath.Rel(root, manager.jobDirectory(record.nativeDownloadJob))
@@ -303,16 +303,6 @@ func (engine *nativeEngine) removeDownloadCollection(ctx context.Context, drama 
 		}
 		if err := manager.removeFiles(record); err != nil {
 			return result, fmt.Errorf("分集无法删除，任务记录已保留：%w", err)
-		}
-	}
-	ordered := []string{}
-	for dir := range directories {
-		ordered = append(ordered, dir)
-	}
-	sort.Slice(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
-	for _, dir := range ordered {
-		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
-			return result, fmt.Errorf("合集目录未能清空，任务记录已保留：%w", err)
 		}
 	}
 	if exists {

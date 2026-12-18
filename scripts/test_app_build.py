@@ -12,7 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from app_build import BuildVariant, required_flutter_version, verify_flutter_version, write_app_version
+from app_build import (BuildVariant, catalog_cache_epoch, required_flutter_version,
+                       standalone_linker_flags, verify_flutter_version, write_app_version)
 from configure_ios_branding import configure
 
 
@@ -76,6 +77,36 @@ class AppBuildTests(unittest.TestCase):
         self.assertTrue(variant.all_sources)
         self.assertEqual(variant.name, '真果赏')
         self.assertEqual(variant.slug, 'zhenguoshang')
+
+    def test_mobile_native_flags_bind_version_edition_and_catalog_epoch(self):
+        flags = standalone_linker_flags(BuildVariant(True), '1.1.75+206', 'mobile-epoch_1')
+        self.assertIn('core.buildAllSources=true', flags)
+        self.assertIn('core.buildAppVersion=1.1.75+206', flags)
+        self.assertIn('core.buildCatalogEpoch=mobile-epoch_1', flags)
+        self.assertEqual(catalog_cache_epoch('fixed-epoch_2'), 'fixed-epoch_2')
+        for invalid in ['../outside', '含中文', 'x' * 129]:
+            with self.assertRaises(ValueError):
+                catalog_cache_epoch(invalid)
+
+    def test_mobile_editions_have_independent_install_identities(self):
+        red = BuildVariant(False)
+        full = BuildVariant(True)
+        self.assertEqual(red.android_application_id, 'com.duanju.duanju_app')
+        self.assertEqual(full.android_application_id, 'com.duanju.duanju_app.zhenguojian')
+        self.assertEqual(red.ios_bundle_identifier, 'com.duanju.duanjuApp')
+        self.assertEqual(full.ios_bundle_identifier, 'com.duanju.duanjuApp.zhenguojian')
+        self.assertNotIn('--flavor', red.ios_flutter_arguments)
+        self.assertEqual(full.ios_flutter_arguments[-2:], ['--flavor', 'zhenguojian'])
+
+        project = Path(__file__).resolve().parents[1]
+        gradle = (project / 'android/app/build.gradle.kts').read_text(encoding='utf-8')
+        self.assertIn('applicationId = appId', gradle)
+        self.assertIn(full.android_application_id, gradle)
+        pbx = (project / 'ios/Runner.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
+        self.assertIn('Debug-Zhenguojian', pbx)
+        self.assertIn('Release-Zhenguojian', pbx)
+        self.assertIn(full.ios_bundle_identifier, pbx)
+        self.assertNotIn('DEVELOPMENT_TEAM =', pbx)
 
     def test_ios_branding_can_switch_editions_without_replacing_bundle_identity(self):
         with tempfile.TemporaryDirectory() as temporary:

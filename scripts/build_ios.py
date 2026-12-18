@@ -2,14 +2,14 @@ import argparse
 import hashlib
 import os
 import platform
-import re
+import plistlib
 import shlex
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
-from app_build import BuildVariant, add_variant_argument, write_app_version
+from app_build import (BuildVariant, add_variant_argument, catalog_cache_epoch,
+                       standalone_linker_flags, write_app_version)
 
 root = Path(__file__).resolve().parents[1]
 
@@ -18,7 +18,7 @@ def run(arguments, **kwargs):
     subprocess.run(arguments, cwd=kwargs.pop('cwd', root), check=True, **kwargs)
 
 
-def build_core(simulator=False, variant=BuildVariant()):
+def build_core(simulator=False, variant=BuildVariant(), app_version='', catalog_epoch=''):
     if platform.system() != 'Darwin':
         raise SystemExit('iOS 构建需要 macOS 和完整 Xcode。')
     go = shutil.which('go')
@@ -48,7 +48,8 @@ def build_core(simulator=False, variant=BuildVariant()):
             'GOOS': 'ios', 'GOARCH': architecture, 'CC': compiler,
             'CGO_CFLAGS': flags, 'CGO_LDFLAGS': flags,
         }
-        run([go, 'build', '-trimpath', '-buildmode=c-archive', '-ldflags=' + variant.linker_flags,
+        linker_flags = standalone_linker_flags(variant, app_version, catalog_epoch)
+        run([go, 'build', '-trimpath', '-buildmode=c-archive', '-ldflags=' + linker_flags,
              '-o', str(output), './bridge'], cwd=root / 'native', env=build_env)
         shutil.copy2(output.with_suffix('.h'), headers / 'DuanjuCore.h')
         libraries.append((sdk, output, headers))
@@ -75,8 +76,9 @@ def main():
     add_variant_argument(parser)
     options = parser.parse_args()
     variant = BuildVariant(options.all_sources)
-    write_app_version(root)
-    build_core(options.simulator, variant)
+    app_version = write_app_version(root)
+    build_core(options.simulator, variant, app_version,
+               catalog_cache_epoch(os.environ.get('CATALOG_CACHE_EPOCH')))
     if options.core_only:
         return
     flutter = shutil.which('flutter')
@@ -86,20 +88,26 @@ def main():
     run(['pod', 'install'], cwd=root / 'ios')
     output = root / 'dist' / 'ios'
     output.mkdir(parents=True, exist_ok=True)
-    version = re.search(r'^version:\s*(\S+)', (root / 'pubspec.yaml').read_text(), re.MULTILINE).group(1)
+    version = app_version
     artifacts = []
+    ios_arguments = variant.ios_flutter_arguments
     if options.export_options:
         config = options.export_options.expanduser().resolve()
         if not config.is_file():
             raise SystemExit('ExportOptions.plist 不存在。')
-        run([flutter, 'build', 'ipa', '--release', '--no-pub', '--export-options-plist', str(config), *variant.flutter_arguments])
+        run([flutter, 'build', 'ipa', '--release', '--no-pub', '--export-options-plist', str(config), *ios_arguments])
         for package in (root / 'build' / 'ios' / 'ipa').glob('*.ipa'):
             destination = output / f'{variant.slug}-{version}-ios.ipa'
             shutil.copy2(package, destination)
             artifacts.append(destination)
     else:
-        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *variant.flutter_arguments])
+        run([flutter, 'build', 'ios', '--release', '--no-codesign', '--no-pub', *ios_arguments])
         application = root / 'build' / 'ios' / 'iphoneos' / 'Runner.app'
+        info = plistlib.loads((application / 'Info.plist').read_bytes())
+        if info.get('CFBundleIdentifier') != variant.ios_bundle_identifier:
+            raise SystemExit('iOS 包标识与客户端版本不一致：' + str(info.get('CFBundleIdentifier')))
+        if version.encode() not in (application / 'Runner').read_bytes():
+            raise SystemExit('iOS 包内原生核心版本与 pubspec.yaml 不一致。')
         symbols = subprocess.check_output(['xcrun', 'nm', '-gU', str(application / 'Runner')], text=True)
         for symbol in ['_DuanjuRequest', '_DuanjuFree']:
             if symbol not in symbols:

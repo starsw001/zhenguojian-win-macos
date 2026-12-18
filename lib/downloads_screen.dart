@@ -171,7 +171,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
           title: Text(completed > 0 ? '删除所选视频？' : '取消所选下载？'),
           content: Text(
             '共 ${jobs.length} 项${completed > 0 ? '，包含 $completed 个已下载视频' : ''}，文件也会删除。'
-            '${wholeCollections.isEmpty ? '' : '\n整部合集还会删除该剧合并成品及导出的特别篇，并清理对应空目录。'}'
+            '${wholeCollections.isEmpty ? '' : '\n整部合集会删除该剧所有相关文件夹及其中全部内容，包括未登记的封面、其他文件、合并成品及导出的特别篇；Windows 会把这些文件夹移入系统回收站。'}'
             '\n需要保留视频时，请选择“清理任务，保留视频”。',
           ),
           actions: [
@@ -182,7 +182,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('确认删除'),
+              child: Text(wholeCollections.isEmpty ? '确认删除' : '删除整个文件夹'),
             ),
           ],
         ),

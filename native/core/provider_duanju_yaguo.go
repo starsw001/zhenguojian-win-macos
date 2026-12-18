@@ -2,11 +2,15 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,15 +28,66 @@ var duanjuTokens struct {
 	entries map[string]duanjuTokenEntry
 }
 
+var yaguoDeviceMu sync.Mutex
+
+type yaguoDeviceState struct {
+	Version int    `json:"version"`
+	Device  string `json:"device"`
+}
+
+func (state yaguoDeviceState) valid() bool {
+	decoded, err := hex.DecodeString(state.Device)
+	return err == nil && state.Version == 1 && len(decoded) == 16 && strings.Trim(state.Device, "0") != ""
+}
+
+func newYaguoDeviceState() (yaguoDeviceState, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return yaguoDeviceState{}, err
+	}
+	return yaguoDeviceState{Version: 1, Device: hex.EncodeToString(value[:])}, nil
+}
+
+func (d *Downloader) yaguoDevice(refresh bool) (yaguoDeviceState, error) {
+	yaguoDeviceMu.Lock()
+	defer yaguoDeviceMu.Unlock()
+	path := filepath.Join(d.cfg.dataDir, "source-yaguo-device.json")
+	if !refresh {
+		body, err := os.ReadFile(path)
+		if err == nil {
+			var state yaguoDeviceState
+			if len(body) > 4096 || json.Unmarshal(body, &state) != nil || !state.valid() {
+				return state, errors.New("芽果已保存的设备身份无效，请检查应用数据目录")
+			}
+			return state, nil
+		}
+		if !os.IsNotExist(err) {
+			return yaguoDeviceState{}, fmt.Errorf("无法读取芽果设备身份：%w", err)
+		}
+	}
+	state, err := newYaguoDeviceState()
+	if err != nil {
+		return state, errors.New("无法生成芽果设备身份")
+	}
+	body, err := json.Marshal(state)
+	if err != nil {
+		return state, err
+	}
+	if err = nativeDownloadWrite(path, body); err != nil {
+		return state, fmt.Errorf("无法保存芽果设备身份：%w", err)
+	}
+	return state, nil
+}
+
 // duanjuCachedToken 返回短剧已缓存令牌。
-func (d *Downloader) duanjuCachedToken(source string, ttl time.Duration, fetch func(context.Context) (string, error)) (string, error) {
+func (d *Downloader) duanjuCachedToken(ctx context.Context, source string, ttl time.Duration, fetch func(context.Context) (string, error)) (string, error) {
 	duanjuTokens.Lock()
 	entry, found := duanjuTokens.entries[source]
 	duanjuTokens.Unlock()
 	if found && entry.token != "" && time.Now().Before(entry.expiresAt) {
 		return entry.token, nil
 	}
-	token, err := fetch(context.Background())
+	token, err := fetch(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -54,13 +109,17 @@ func (d *Downloader) duanjuYaguoLoginURL() string {
 }
 
 // duanjuYaguoToken 返回短剧芽果令牌。
-func (d *Downloader) duanjuYaguoToken(ctx context.Context) (string, error) {
-	return d.duanjuCachedToken(sourceYaguo, 6*time.Hour, func(_ context.Context) (string, error) {
-		payload, err := json.Marshal(map[string]any{"device": "24250683a3bdb3f118dff25ba4b1cba1a"})
+func (d *Downloader) duanjuYaguoToken(ctx context.Context, refresh bool) (string, error) {
+	device, err := d.yaguoDevice(refresh)
+	if err != nil {
+		return "", err
+	}
+	return d.duanjuCachedToken(ctx, sourceYaguo+":"+device.Device, 6*time.Hour, func(loginContext context.Context) (string, error) {
+		payload, err := json.Marshal(map[string]any{"device": device.Device})
 		if err != nil {
 			return "", err
 		}
-		response, err := d.duanjuJSON(context.Background(), duanjuRequest{
+		response, err := d.duanjuJSON(loginContext, duanjuRequest{
 			Source:  sourceYaguo,
 			Method:  http.MethodPost,
 			Address: d.duanjuYaguoLoginURL(),
@@ -82,26 +141,42 @@ func (d *Downloader) duanjuYaguoToken(ctx context.Context) (string, error) {
 	})
 }
 
+func yaguoIdentityRejected(response map[string]any) bool {
+	return strings.EqualFold(duanjuFindString(response, "code"), "FromValidate") &&
+		strings.Contains(duanjuFindString(response, "msg", "message"), "禁用")
+}
+
+func (d *Downloader) duanjuYaguoJSON(ctx context.Context, method, path string, query url.Values, body []byte) (map[string]any, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		token, err := d.duanjuYaguoToken(ctx, attempt > 0)
+		if err != nil {
+			return nil, err
+		}
+		address := d.duanjuBaseURL(sourceYaguo) + path
+		if len(query) > 0 {
+			address += "?" + query.Encode()
+		}
+		headers := map[string]string{"authorization": token, "platform": "1", "version_name": "3.8.3.1"}
+		if len(body) > 0 {
+			headers["Content-Type"] = "application/json"
+		}
+		response, err := d.duanjuJSON(ctx, duanjuRequest{
+			Source: sourceYaguo, Method: method, Address: address,
+			Referer: d.duanjuBaseURL(sourceYaguo) + "/", Headers: headers, Body: body,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !yaguoIdentityRejected(response) {
+			return response, nil
+		}
+	}
+	return nil, errors.New("芽果设备身份已被源站禁用，自动更换身份后仍未恢复")
+}
+
 // duanjuYaguoRequest 请求短剧芽果。
 func (d *Downloader) duanjuYaguoRequest(ctx context.Context, path string, query url.Values) (map[string]any, error) {
-	token, err := d.duanjuYaguoToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	address := d.duanjuBaseURL(sourceYaguo) + path
-	if len(query) > 0 {
-		address += "?" + query.Encode()
-	}
-	return d.duanjuJSON(ctx, duanjuRequest{
-		Source:  sourceYaguo,
-		Address: address,
-		Referer: d.duanjuBaseURL(sourceYaguo) + "/",
-		Headers: map[string]string{
-			"authorization": token,
-			"platform":      "1",
-			"version_name":  "3.8.3.1",
-		},
-	})
+	return d.duanjuYaguoJSON(ctx, http.MethodGet, path, query, nil)
 }
 
 // yaguoDramaFromNode 将芽果响应节点转换为统一作品模型。
@@ -180,6 +255,24 @@ func yaguoCategoriesFromResponse(response map[string]any) ([]nativeCategory, err
 				if id != "0" && webProviderNumericID.MatchString(id) && name != "" && !seen[key] {
 					seen[key] = true
 					categories = append(categories, nativeCategory{ID: key, Name: groupName + "·" + name})
+				}
+			}
+			for _, section := range duanjuFindList(mapped, "da_class") {
+				node, ok := section.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, child := range duanjuFindList(node, "list") {
+					entry, ok := child.(map[string]any)
+					if !ok {
+						continue
+					}
+					id, name := duanjuFindString(entry, "id"), duanjuFindString(entry, "class_name", "name")
+					key := groupID + "-" + id
+					if webProviderNumericID.MatchString(id) && name != "" && !seen[key] {
+						seen[key] = true
+						categories = append(categories, nativeCategory{ID: key, Name: name})
+					}
 				}
 			}
 		} else {
@@ -318,23 +411,12 @@ func (d *Downloader) fetchYaguoDetail(ctx context.Context, sourceID string) (Dra
 
 // searchYaguo 搜索芽果。
 func (d *Downloader) searchYaguo(ctx context.Context, query string) ([]Drama, error) {
-	token, err := d.duanjuYaguoToken(ctx)
-	if err != nil {
-		return nil, err
-	}
 	base := d.duanjuBaseURL(sourceYaguo)
 	payload, err := json.Marshal(map[string]any{"text": query})
 	if err != nil {
 		return nil, err
 	}
-	response, err := d.duanjuJSON(ctx, duanjuRequest{
-		Source:  sourceYaguo,
-		Method:  http.MethodPost,
-		Address: base + "/v3/search",
-		Referer: base + "/",
-		Headers: map[string]string{"authorization": token, "platform": "1", "version_name": "3.8.3.1", "Content-Type": "application/json"},
-		Body:    payload,
-	})
+	response, err := d.duanjuYaguoJSON(ctx, http.MethodPost, "/v3/search", nil, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -356,6 +438,29 @@ func (d *Downloader) searchYaguo(ctx context.Context, query string) ([]Drama, er
 		}
 	}
 	return items, nil
+}
+
+func (d *Downloader) resolveYaguoMedia(ctx context.Context, task Task) (providerMedia, error) {
+	source, sourceID, valid := splitProviderDramaID(task.DramaID)
+	if !valid || source != sourceYaguo {
+		return providerMedia{}, errors.New("芽果作品标识无效，请刷新详情")
+	}
+	episode, err := strconv.Atoi(task.Chapter.EpisodeString(task.Index))
+	if err != nil || episode < 1 {
+		return providerMedia{}, errors.New("芽果分集标识无效，请刷新详情")
+	}
+	_, chapters, err := d.fetchYaguoDetail(ctx, sourceID)
+	if err != nil {
+		return providerMedia{}, err
+	}
+	for _, chapter := range chapters {
+		if chapter.EpisodeString(0) != strconv.Itoa(episode) {
+			continue
+		}
+		media := providerMedia{URL: chapter.VideoURL, Referer: firstNonEmpty(chapter.Referer, d.duanjuBaseURL(sourceYaguo)+"/")}
+		return d.prepareWebProviderMedia(ctx, media, duanjuSourceName(sourceYaguo))
+	}
+	return providerMedia{}, errors.New("芽果未返回所选分集，请刷新详情")
 }
 
 // sortDuanjuChapters 排序短剧分集列表。

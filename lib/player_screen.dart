@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_layout.dart';
@@ -208,9 +209,11 @@ class _PlayerScreenState extends State<PlayerScreen>
     _danmaku = DanmakuController(widget.repository)
       ..setEnabled(_danmakuEnabled);
     widget.store.addListener(_accessChanged);
+    final androidNativePlayback =
+        Platform.isAndroid && _detail.drama.source == 'hongguo';
     _player =
         widget.playerFactory?.call() ??
-        (Platform.isAndroid
+        (Platform.isAndroid && !androidNativePlayback
             ? LunaExoPlayer()
             : Player(
                 configuration: PlayerConfiguration(
@@ -218,6 +221,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                   logLevel: MPVLogLevel.error,
                 ),
               ));
+    if (androidNativePlayback) {
+      DiaryService.add('[Play] Android 红果启用 CENC 原生解密播放后端');
+    }
     final cachePlayer = _player.platform;
     if (cachePlayer is NativePlayer) {
       CacheRuntime.registerPlayer(
@@ -228,7 +234,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         ),
       );
     }
-    _video = widget.videoBuilder == null && !Platform.isAndroid
+    _video = widget.videoBuilder == null && _player is! LunaExoPlayer
         ? VideoController(
             _player,
             configuration: VideoControllerConfiguration(
@@ -2109,7 +2115,53 @@ class _PlayerScreenState extends State<PlayerScreen>
     );
   }
 
+  Future<void> _openHeguoOfficial(Uri sourcePage) async {
+    var opened = false;
+    final segments = sourcePage.pathSegments;
+    if ((Platform.isAndroid || Platform.isIOS) &&
+        segments.length >= 3 &&
+        segments[0] == 'episode') {
+      final payload = jsonEncode({
+        'bookId': segments[1],
+        'chapterId': segments[2],
+        'channelCode': Platform.isIOS ? 'VHSE1000003' : 'VHSE1000002',
+        'tfType': 'opsType',
+      });
+      final appUri = Uri.parse(
+        'hmjc://app.client?param=${Uri.encodeComponent(payload)}',
+      );
+      try {
+        opened = await launchUrl(appUri, mode: LaunchMode.externalApplication);
+      } on PlatformException {
+        opened = false;
+      }
+    }
+    if (!opened) {
+      try {
+        opened = await launchUrl(
+          sourcePage,
+          mode: LaunchMode.externalApplication,
+        );
+      } on PlatformException {
+        opened = false;
+      }
+    }
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('无法打开河马官方页面')));
+    }
+  }
+
   Widget _videoPane(BuildContext context) {
+    final pageValue = '${_detail.episodes[_index].raw['pageUrl'] ?? ''}'.trim();
+    final parsedPage = Uri.tryParse(pageValue);
+    final sourcePage =
+        _detail.drama.source == 'heguo' &&
+            parsedPage != null &&
+            (parsedPage.scheme == 'https' || parsedPage.scheme == 'http')
+        ? parsedPage
+        : null;
     final videoTheme = _television
         ? televisionTheme(AppTheme.dark)
         : AppTheme.dark;
@@ -2255,6 +2307,16 @@ class _PlayerScreenState extends State<PlayerScreen>
                             },
                             icon: const Icon(Icons.login),
                             label: const Text('登录青空账号后重试'),
+                          ),
+                        if (sourcePage != null)
+                          FilledButton.tonalIcon(
+                            onPressed: () => _openHeguoOfficial(sourcePage),
+                            icon: const Icon(Icons.open_in_browser_rounded),
+                            label: Text(
+                              Platform.isAndroid || Platform.isIOS
+                                  ? '在河马官方应用打开'
+                                  : '打开河马原站',
+                            ),
                           ),
                         FilledButton.tonalIcon(
                           onPressed: () =>

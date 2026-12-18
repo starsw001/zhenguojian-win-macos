@@ -295,6 +295,29 @@ func yeguoMediaQuality(resolution string) int {
 	return min(width, height)
 }
 
+func yeguoPlaybackURLs(row map[string]any) []string {
+	var values []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw != "" && !seen[raw] && len(values) < 4 {
+			seen[raw] = true
+			values = append(values, raw)
+		}
+	}
+	if lines, ok := row["video_lines"].([]any); ok {
+		for _, value := range lines {
+			if line, ok := value.(map[string]any); ok {
+				add(mapString(line, "url"))
+			}
+		}
+	}
+	for _, field := range []string{"video_url", "video_url_h265"} {
+		add(mapString(row, field))
+	}
+	return values
+}
+
 // resolveYeguoMedia 解析椰果媒体。
 func (d *Downloader) resolveYeguoMedia(ctx context.Context, task Task) (providerMedia, error) {
 	source, sourceID, valid := splitProviderDramaID(task.DramaID)
@@ -326,11 +349,7 @@ func (d *Downloader) resolveYeguoMedia(ctx context.Context, task Task) (provider
 	quality := yeguoMediaQuality(mapString(row, "resolution"))
 	var options []providerMedia
 	seen := map[string]bool{}
-	for _, field := range []string{"video_url", "video_url_h265"} {
-		raw := mapString(row, field)
-		if raw == "" {
-			continue
-		}
+	for _, raw := range yeguoPlaybackURLs(row) {
 		address := resolveProviderURL(referer, raw)
 		if !isProviderHTTPMediaURL(address) || seen[address] {
 			continue

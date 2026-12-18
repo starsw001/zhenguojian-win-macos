@@ -45,14 +45,15 @@ void main() {
     controller.dispose();
   });
   testWidgets(
-    'about exposes only check for updates, keeps the version and license viewer hidden',
+    'about always exposes the current version without opening update check',
     (tester) async {
       await tester.pumpWidget(
         MaterialApp(home: AppAboutDialog(repository: FixtureRepository())),
       );
       expect(find.text(appName), findsOneWidget);
       expect(find.text('关闭'), findsOneWidget);
-      expect(find.text(appVersion), findsNothing);
+      expect(find.byKey(const ValueKey('about-version')), findsOneWidget);
+      expect(find.text(appVersion), findsOneWidget);
       expect(find.text('检查更新'), findsOneWidget);
       expect(find.text('查看许可'), findsNothing);
       expect(find.textContaining('仅供个人学习'), findsNothing);

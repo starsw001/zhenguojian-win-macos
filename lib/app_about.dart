@@ -13,15 +13,31 @@ class AppAboutDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Row(
+    title: Row(
       children: [
-        Icon(
+        const Icon(
           Icons.play_circle_filled_rounded,
           size: 48,
           color: Color(0xFFFF765F),
         ),
-        SizedBox(width: 20),
-        Flexible(child: Text(appName)),
+        const SizedBox(width: 20),
+        const Flexible(child: Text(appName)),
+        const SizedBox(width: 12),
+        Container(
+          key: const ValueKey('about-version'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Text(
+            appVersion,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ],
     ),
     content: Column(

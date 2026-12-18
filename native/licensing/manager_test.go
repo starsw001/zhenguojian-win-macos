@@ -25,25 +25,26 @@ type transportFunc func(*http.Request) (*http.Response, error)
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type licenseFixture struct {
-	config          Config
-	now             time.Time
-	server          ed25519.PrivateKey
-	distributor     ed25519.PrivateKey
-	posts           int
-	events          int
-	wrongNonce      bool
-	revoked         bool
-	status          int
-	expiry          int64
-	activated       int64
-	inputs          []map[string]any
-	leaseUsername   string
-	leaseStatus     string
-	leaseMonths     int
-	renewalRevision int64
-	termStartedAt   int64
-	licenseKey      string
-	advanceOnPost   func()
+	config            Config
+	now               time.Time
+	server            ed25519.PrivateKey
+	distributor       ed25519.PrivateKey
+	posts             int
+	events            int
+	wrongNonce        bool
+	revoked           bool
+	status            int
+	expiry            int64
+	activated         int64
+	inputs            []map[string]any
+	leaseUsername     string
+	leaseStatus       string
+	leaseMonths       int
+	termPolicyVersion int
+	renewalRevision   int64
+	termStartedAt     int64
+	licenseKey        string
+	advanceOnPost     func()
 }
 
 // signed 返回signed。
@@ -116,7 +117,7 @@ func newFixture(t *testing.T) *licenseFixture {
 			if status != "active" {
 				key = ""
 			}
-			result = signed(t, f.server, Lease{LicenseEdition: "hongguoshang", Category: 1, Protocol: Protocol, LicenseID: "fixture-license", DistributionID: "fixture-distribution", Edition: "hongguoshang", DeviceHash: strings.Repeat("a", 64), Nonce: nonce, Status: status, IssuedAt: f.now.Unix(), ActivatedAt: f.activated, ExpiresAt: f.expiry, RefreshAt: refresh, Months: f.leaseMonths, Username: f.leaseUsername, LicenseKey: key, RenewalRevision: f.renewalRevision, TermStartedAt: f.termStartedAt})
+			result = signed(t, f.server, Lease{LicenseEdition: "hongguoshang", Category: 1, Protocol: Protocol, LicenseID: "fixture-license", DistributionID: "fixture-distribution", Edition: "hongguoshang", DeviceHash: strings.Repeat("a", 64), Nonce: nonce, Status: status, IssuedAt: f.now.Unix(), ActivatedAt: f.activated, ExpiresAt: f.expiry, RefreshAt: refresh, Months: f.leaseMonths, Username: f.leaseUsername, LicenseKey: key, TermPolicyVersion: f.termPolicyVersion, RenewalRevision: f.renewalRevision, TermStartedAt: f.termStartedAt})
 		}
 		if f.advanceOnPost != nil {
 			f.advanceOnPost()
@@ -505,5 +506,57 @@ func TestRenewalRejectsWrongAnchorExcessHorizonAndOldRevision(t *testing.T) {
 	f.renewalRevision, f.termStartedAt, f.leaseMonths, f.expiry = 0, 0, 1, oldExpiry
 	if m.Verify().Ready || m.state.Lease != latest {
 		t.Fatal("a previous signed term replaced the newer one")
+	}
+}
+
+func TestTermPolicyTwoLongRenewalAndReduction(t *testing.T) {
+	f := newFixture(t)
+	f.config.ActivatePath, f.config.VerifyPath = "/api/v1/activate-account", "/api/v1/verify-account"
+	m := Open(f.config)
+	m.Login("fixture1@example.invalid", "Abc123@#")
+	if !m.Activate("TEST-VALID").Ready {
+		t.Fatal("initial activation failed")
+	}
+	original := f.activated
+	f.now = f.now.Add(25 * time.Hour)
+	f.termPolicyVersion, f.renewalRevision, f.termStartedAt, f.leaseMonths = 2, 1, f.now.Unix(), 1200
+	f.expiry = addLicenseMonths(f.now, 1200).Unix()
+	if s := m.Verify(); !s.Ready || s.ExpiresAt != f.expiry {
+		t.Fatalf("1200 month renewal rejected: %+v", s)
+	}
+	longExpiry := f.expiry
+	f.now = f.now.Add(25 * time.Hour)
+	f.renewalRevision, f.termStartedAt, f.leaseMonths = 2, f.now.Unix(), 1
+	f.expiry = addLicenseMonths(f.now, 1).Unix()
+	if s := m.Verify(); !s.Ready || s.ExpiresAt >= longExpiry || s.ExpiresAt != f.expiry {
+		t.Fatalf("signed reduction rejected: %+v", s)
+	}
+	if f.inputs[len(f.inputs)-1]["termPolicyVersion"] != float64(2) {
+		t.Fatal("missing policy capability")
+	}
+	lease, err := m.readLease(m.state.Lease, "")
+	if err != nil || lease.ActivatedAt != original {
+		t.Fatal("reduction changed original activation")
+	}
+	latest := m.state.Lease
+	f.now = f.now.Add(25 * time.Hour)
+	f.renewalRevision, f.termStartedAt, f.leaseMonths = 1, original+60, 1200
+	f.expiry = addLicenseMonths(time.Unix(f.termStartedAt, 0), 1200).Unix()
+	if m.Verify().Ready || m.state.Lease != latest {
+		t.Fatal("older revision replaced reduced term")
+	}
+}
+func TestTermPolicyTwoRejectsBeyondHundredYears(t *testing.T) {
+	f := newFixture(t)
+	m := Open(f.config)
+	m.Login("fixture1@example.invalid", "Abc123@#")
+	if !m.Activate("TEST-VALID").Ready {
+		t.Fatal("initial activation failed")
+	}
+	f.now = f.now.Add(25 * time.Hour)
+	f.termPolicyVersion, f.renewalRevision, f.termStartedAt, f.leaseMonths = 2, 1, f.now.Unix(), 1201
+	f.expiry = addLicenseMonths(f.now, 1201).Unix()
+	if m.Verify().Ready {
+		t.Fatal("more than1200 months accepted")
 	}
 }

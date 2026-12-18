@@ -18,7 +18,7 @@ import (
 
 const hongguoPlaybackVersionCode = 73932
 const hongguoPlaybackVersionName = "7.3.9.32"
-const hongguoPlaybackRegistrationUserAgent = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
+const hongguoPlaybackRegistrationUserAgent = "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
 
 type hongguoPlaybackCookie struct {
 	Origin string      `json:"origin"`

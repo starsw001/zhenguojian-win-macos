@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,6 +67,10 @@ func TestDuanjuYaguoParsesCatalogDetailAndSearch(t *testing.T) {
 		writer.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(request.URL.Path, "/user/v1/account/login"):
+			var payload map[string]any
+			if json.NewDecoder(request.Body).Decode(&payload) != nil || len(nativeText(payload["device"])) != 32 || nativeText(payload["device"]) == "24250683a3bdb3f118dff25ba4b1cba1a" {
+				t.Errorf("yaguo login did not use a per-install device identity: %+v", payload)
+			}
 			_, _ = writer.Write([]byte(`{"code":"ok","data":{"token":"fixture-token"}}`))
 		case strings.Contains(request.URL.Path, "/cloud/v2/theater/home_page"):
 			if request.Header.Get("authorization") != "fixture-token" {
@@ -116,21 +122,30 @@ func TestDuanjuYaguoParsesCatalogDetailAndSearch(t *testing.T) {
 func TestDuanjuGuanguoPostsJSONBodyAndReadsEpisodes(t *testing.T) {
 	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
-		if request.Method != http.MethodPost {
-			t.Errorf("guanguo catalog must use POST, got %s", request.Method)
-		}
-		if !strings.Contains(request.URL.Path, "/drama/home/search") {
-			http.NotFound(writer, request)
+		if strings.Contains(request.URL.Path, "/drama/home/searchV2") {
+			if request.Method != http.MethodPost {
+				t.Errorf("guanguo catalog must use POST, got %s", request.Method)
+			}
+			var payload map[string]any
+			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+				t.Errorf("guanguo body is not JSON: %v", err)
+			}
+			if payload["pageSize"] != float64(30) || payload["sessionHistory"] == nil {
+				t.Errorf("guanguo payload is incomplete: %+v", payload)
+			}
+			_, _ = writer.Write([]byte(`{"code":200,"msg":"success","data":[{"title":"九转星辰诀","oneId":"110000042659853849","shortPlayTag":["玄幻仙侠"],"viewCount":658970,"description":"天才少年","horzPoster":"https://pic.cdn.example.cn/a.jpg","episodeCount":81}]}`))
 			return
 		}
-		var payload map[string]any
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-			t.Errorf("guanguo body is not JSON: %v", err)
+		if strings.Contains(request.URL.Path, "/drama/play/detail") {
+			if request.Method != http.MethodGet || request.URL.Query().Get("oneId") != "110000042659853849" || request.URL.Query().Get("playOrder") == "" || request.URL.Query().Get("deviceId") == "" {
+				t.Errorf("guanguo detail request is incomplete: %s %s", request.Method, request.URL.String())
+			}
+			_, _ = writer.Write([]byte(`{"code":200,"msg":"success","data":{"oneId":"110000042659853849","title":"九转星辰诀","description":"天才少年","subjectTags":["玄幻仙侠"],"vertPoster":"https://pic.cdn.example.cn/a.jpg","episodeCount":81,"videoClarityList":[{"name":"720P","url":"https://media.example.cn/720.mp4"},{"name":"1080P","url":"https://media.example.cn/1080.mp4"},{"name":"480P","url":"https://media.example.cn/480.mp4"}]}}`))
+			return
 		}
-		if payload["pageSize"] != float64(30) {
-			t.Errorf("guanguo payload page size is wrong: %+v", payload)
+		if !strings.Contains(request.URL.Path, "/drama/home/searchV2") {
+			http.NotFound(writer, request)
 		}
-		_, _ = writer.Write([]byte(`{"code":200,"msg":"success","data":[{"title":"九转星辰诀","oneId":"110000042659853849","shortPlayTag":["玄幻仙侠"],"viewCount":658970,"description":"天才少年","horzPoster":"https://pic.cdn.example.cn/a.jpg","episodeCount":81}]}`))
 	})
 	d.providerHosts[sourceGuanguo] = server.URL
 
@@ -146,6 +161,59 @@ func TestDuanjuGuanguoPostsJSONBodyAndReadsEpisodes(t *testing.T) {
 	}
 	if items[0].Cover != "https://pic.cdn.example.cn/a.jpg" {
 		t.Fatalf("guanguo cover is wrong: %q", items[0].Cover)
+	}
+	drama, chapters, err := d.fetchGuanguoDetail(context.Background(), "110000042659853849")
+	if err != nil || len(chapters) != 81 || chapters[24].EpisodeString(0) != "25" || chapters[24].VideoURL != "" {
+		t.Fatalf("guanguo detail is wrong: drama=%+v chapters=%d chapter25=%+v err=%v", drama, len(chapters), chapters[24], err)
+	}
+	media, err := d.resolveGuanguoMedia(context.Background(), Task{DramaID: drama.ID, Chapter: chapters[24], Index: 25})
+	if err != nil || media.URL != "https://media.example.cn/1080.mp4" || len(nativePlaybackChoices(media, 0).media) != 3 {
+		t.Fatalf("guanguo media routes are wrong: %+v err=%v", media, err)
+	}
+	found, err := d.searchGuanguo(context.Background(), "九转星辰诀")
+	if err != nil || len(found) != 1 || found[0].SourceID != "110000042659853849" {
+		t.Fatalf("guanguo search failed: %+v err=%v", found, err)
+	}
+}
+
+func TestDuanjuYaguoRotatesRejectedDeviceIdentity(t *testing.T) {
+	var devices []string
+	loginCount := 0
+	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		switch request.URL.Path {
+		case "/user/v1/account/login":
+			var payload map[string]any
+			_ = json.NewDecoder(request.Body).Decode(&payload)
+			devices = append(devices, nativeText(payload["device"]))
+			loginCount++
+			if loginCount == 1 {
+				_, _ = writer.Write([]byte(`{"code":"ok","data":{"token":"rejected-token"}}`))
+			} else {
+				_, _ = writer.Write([]byte(`{"code":"ok","data":{"token":"accepted-token"}}`))
+			}
+		case "/cloud/v2/theater/classes":
+			if request.Header.Get("authorization") == "rejected-token" {
+				_, _ = writer.Write([]byte(`{"code":"FromValidate","data":null,"msg":"账号已被禁用","status":200}`))
+			} else {
+				_, _ = writer.Write([]byte(`{"code":"ok","data":{"list":[{"id":1,"class_name":"剧场","da_class":[{"title":"频道","list":[{"id":11,"class_name":"男生短剧"}]}]}]},"msg":"成功"}`))
+			}
+		default:
+			http.NotFound(writer, request)
+		}
+	})
+	d.providerHosts[sourceYaguo] = server.URL
+	categories, err := d.fetchYaguoCategories(context.Background())
+	if err != nil || len(categories) != 2 || categories[1].ID != "1-11" {
+		t.Fatalf("yaguo device rotation did not recover categories: %+v err=%v", categories, err)
+	}
+	if loginCount != 2 || len(devices) != 2 || devices[0] == devices[1] {
+		t.Fatalf("yaguo rejected identity was not rotated once: count=%d devices=%+v", loginCount, devices)
+	}
+	body, err := os.ReadFile(filepath.Join(d.cfg.dataDir, "source-yaguo-device.json"))
+	var saved yaguoDeviceState
+	if err != nil || json.Unmarshal(body, &saved) != nil || !saved.valid() || saved.Device != devices[1] {
+		t.Fatalf("yaguo accepted identity was not persisted: %+v err=%v", saved, err)
 	}
 }
 
@@ -218,14 +286,42 @@ func TestPiguoRootDetailKeepsNumericEpisodeLinks(t *testing.T) {
 	<a href="/644371/2/96">下集</a><a href="/644371/1/96">线路</a>
 	<a href="/644371/1/96">1</a><a href="/644371/2/96">2</a>
 	<a href="/644371/2/96">2</a><a href="/644371/3/94">3</a>
+	<a href="/644371/4/96"><span>第 4 集</span></a><a href="/644371/5/96">立即播放</a>
 	<a href="/other/1/96">1</a><a href="/p/66/c/67">67</a>
 	</body></html>`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	episodes := piguoEpisodesFromDocument(document)
-	if len(episodes) != 3 || episodes[0].Index != 1 || episodes[1].Index != 2 || episodes[2].Index != 3 || episodes[2].URL != "/644371/3/94" {
+	if len(episodes) != 5 || episodes[0].Index != 1 || episodes[1].Index != 2 || episodes[2].Index != 3 || episodes[4].Index != 5 {
 		t.Fatalf("root detail episodes or line identity changed: %+v", episodes)
+	}
+	owner, line, identified := maccmsEpisodeRoute(episodes[4].URL)
+	if !identified || owner != "644371" || line != "96" {
+		t.Fatalf("piguo route identity changed: owner=%q line=%q identified=%v", owner, line, identified)
+	}
+	selected := maccmsSelectEpisodeLine(episodes, "644371")
+	if len(selected) != 4 || selected[2].Index != 4 || selected[3].Index != 5 {
+		t.Fatalf("piguo line with nonnumeric labels was not selected: %+v", selected)
+	}
+}
+
+func TestPiguoCurrentCatalogAddressAndCardMarkup(t *testing.T) {
+	if got := piguoCatalogAddress("https://ptt.red", "", 1); got != "https://ptt.red/p/66?page=1" {
+		t.Fatalf("wrong all-short-drama address: %q", got)
+	}
+	if got := piguoCatalogAddress("https://ptt.red", "67", 3); got != "https://ptt.red/p/66/c/67?page=3" {
+		t.Fatalf("wrong piguo subcategory address: %q", got)
+	}
+	document, err := html.Parse(strings.NewReader(`<html><body>
+	<div class="col-4 item p-0 pr-1"><a href="/644371"><img src="/poster.avif" alt="皮果样本"></a><div class="card-body"><span class="badge badge-success">全96集</span></div></div>
+	</body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := maccmsCards(document, sourcePiguo, "https://ptt.red")
+	if len(items) != 1 || items[0].SourceID != "644371" || items[0].Title != "皮果样本" || items[0].EpisodeCount != json.Number("96") {
+		t.Fatalf("current piguo card markup was not parsed: %+v", items)
 	}
 }
 
@@ -315,13 +411,74 @@ func TestDuanjuMaccmsDetailCandidatesMatchLiveSites(t *testing.T) {
 		sourcePiguo:   "https://www.example.cn/644371",
 		sourceWuguo:   "https://www.example.cn/index.php/vod/detail/id/45856.html",
 		sourceWangguo: "https://www.example.cn/vod/48478.html",
-		sourceHuaguo:  "https://www.example.cn/zywview/20523.html",
+		sourceHuaguo:  "https://www.example.cn/hsdt/20523.html",
+		sourceFaguo:   "https://www.example.cn/voddetail/68344.html",
 	}
 	for source, want := range cases {
 		got := maccmsDetailCandidates(source, "https://www.example.cn", firstNumericTail(want))
 		if len(got) == 0 || got[0] != want {
 			t.Fatalf("%s detail candidate is wrong: %v", source, got)
 		}
+	}
+}
+
+func TestCurrentHuaguoAndFaguoRoutesAndCovers(t *testing.T) {
+	document, err := html.Parse(strings.NewReader(`<html><body><div class="col-md-6">
+	<a class="stui-vodlist__thumb" href="/hsdt/134438.html" title="九尾归来" style="background: url(https://img.example.cn/cover.jpeg) no-repeat"></a>
+	</div><ul class="playlist"><li><a href="https://app.example.cn/?name=九尾归来">APP高清</a></li><li><a href="/hspy/134438-1-1.html">全集</a></li></ul></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := maccmsCards(document, sourceHuaguo, "https://www.gsfangkeji.com")
+	if len(cards) != 1 || cards[0].SourceID != "134438" || cards[0].Cover != "https://img.example.cn/cover.jpeg" {
+		t.Fatalf("current huaguo card parsing failed: %+v", cards)
+	}
+	episodes := maccmsEpisodesFromDocument(document)
+	if len(episodes) != 1 || episodes[0].URL != "/hspy/134438-1-1.html" {
+		t.Fatalf("current huaguo episode parsing failed: %+v", episodes)
+	}
+	if owner, line, ok := maccmsEpisodeRoute(episodes[0].URL); !ok || owner != "134438" || line != "1" {
+		t.Fatalf("current huaguo route parsing failed: %q %q %v", owner, line, ok)
+	}
+	dmkudm, err := html.Parse(strings.NewReader(`<html><body><div class="playlist historyclean"><a href="#">清理</a></div><div><a href="/vodplay/68344-1-1.html">全集</a></div></body></html>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current := maccmsEpisodesFromDocument(dmkudm); len(current) != 1 || current[0].URL != "/vodplay/68344-1-1.html" {
+		t.Fatalf("current faguo fallback episode parsing failed: %+v", current)
+	}
+
+	requests := map[string]string{}
+	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
+		requests[request.URL.Path] = request.URL.RawQuery
+		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = writer.Write([]byte(`<html><div class="module-item"><a href="/voddetail/68344.html" title="发果样本"><img data-src="/cover.jpg"></a></div></html>`))
+	})
+	d.providerHosts[sourceHuaguo] = server.URL
+	d.providerHosts[sourceFaguo] = server.URL
+	if _, _, err = d.fetchMaccmsCatalogPage(context.Background(), sourceHuaguo, 2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = d.fetchMaccmsCatalogPage(context.Background(), sourceFaguo, 2, "都市"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.searchMaccms(context.Background(), sourceHuaguo, "九尾"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.searchMaccms(context.Background(), sourceFaguo, "都市"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := requests["/hstp/5-2.html"]; !ok {
+		t.Fatalf("current huaguo catalog route missing: %+v", requests)
+	}
+	if _, ok := requests["/vodshow/4---都市-----2---.html"]; !ok {
+		t.Fatalf("current faguo catalog route missing: %+v", requests)
+	}
+	if query := requests["/hssc/-------------.html"]; query != "wd=%E4%B9%9D%E5%B0%BE" {
+		t.Fatalf("current huaguo search route is wrong: %q", query)
+	}
+	if query := requests["/vodsearch/-------------.html"]; query != "wd=%E9%83%BD%E5%B8%82" {
+		t.Fatalf("current faguo search route is wrong: %q", query)
 	}
 }
 
@@ -342,7 +499,7 @@ func TestDuanjuHeguoParsesNextDataWrappedResponses(t *testing.T) {
 	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if strings.Contains(request.URL.Path, "/drama/") {
-			_, _ = writer.Write([]byte(`<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"bookInfoVo":{"bookId":9001,"title":"河马样本","coverWap":"https://pic.example.cn/a.jpg","introduction":"简介","statusDesc":"已完结","totalChapterNum":2,"categoryList":[{"name":"甜宠"}]},"chapterList":[{"chapterId":"c1","chapterName":"第1集"},{"chapterId":"c2","chapterName":"第2集"}]}}}</script></html>`))
+			_, _ = writer.Write([]byte(`<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"bookInfoVo":{"bookId":9001,"title":"河马样本","coverWap":"https://pic.example.cn/a.jpg","introduction":"简介","statusDesc":"已完结","totalChapterNum":2,"categoryList":[{"name":"甜宠"}]},"chapterList":[{"chapterId":"c1","chapterIndex":1,"chapterName":"第1集","isCharge":"0","chapterVideoVo":{"mp4":"https://media.example.cn/episode-1.mp4"}},{"chapterId":"c2","chapterIndex":2,"chapterName":"第2集","isCharge":"1"}]}}}</script></html>`))
 			return
 		}
 		_, _ = writer.Write([]byte(`<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"page":1,"pages":3,"bookList":[{"bookId":9001,"bookName":"河马样本","coverWap":"https://pic.example.cn/a.jpg","statusDesc":"连载中","totalChapterNum":30}]}}}</script></html>`))
@@ -360,11 +517,42 @@ func TestDuanjuHeguoParsesNextDataWrappedResponses(t *testing.T) {
 	if err != nil || len(chapters) != 2 {
 		t.Fatalf("heguo detail failed: %+v %v", chapters, err)
 	}
-	if chapters[0].PageURL == "" || chapters[0].VideoURL != "" {
-		t.Fatalf("heguo chapters must defer media resolution: %+v", chapters[0])
+	if chapters[0].PageURL == "" || chapters[0].VideoURL != "https://media.example.cn/episode-1.mp4" || chapters[0].VIP || !chapters[1].VIP {
+		t.Fatalf("heguo chapter media or lock state is wrong: %+v", chapters)
 	}
 	if drama.ReleaseStatus != "finished" || drama.EpisodeCount != json.Number("2") {
 		t.Fatalf("heguo drama metadata is wrong: %+v", drama)
+	}
+}
+
+func TestDuanjuHeguoBindsMediaToRequestedChapter(t *testing.T) {
+	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+		chapterID := strings.TrimPrefix(request.URL.Path, "/episode/9001/")
+		returnedID := chapterID
+		if chapterID == "wrong" {
+			returnedID = "c1"
+		}
+		_, _ = writer.Write([]byte(`<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"chapterId":"` + returnedID + `","chapterList":[{"chapterId":"c1","chapterIndex":1,"isCharge":"0","chapterVideoVo":{"mp4":"https://media.example.cn/episode-1.mp4"}},{"chapterId":"c2","chapterIndex":2,"isCharge":"0","chapterVideoVo":{"mp4":"https://media.example.cn/episode-2.mp4","mp4720p":"https://media.example.cn/episode-2-720.mp4"}},{"chapterId":"c13","chapterIndex":13,"isCharge":"1"}]}}}</script><script>window.fixture="https://media.example.cn/episode-1.mp4"</script></html>`))
+	})
+	d.providerHosts[sourceHeguo] = server.URL
+
+	chapter := duanjuChapter(sourceHeguo, "9001", 2, "第2集", "", server.URL+"/episode/9001/c2", server.URL+"/")
+	media, err := d.resolveHeguoMedia(context.Background(), Task{DramaID: "heguo:9001", Index: 2, Chapter: chapter})
+	if err != nil || media.URL != "https://media.example.cn/episode-2.mp4" || len(media.Variants) != 2 {
+		t.Fatalf("heguo selected chapter media is wrong: %+v %v", media, err)
+	}
+
+	locked := duanjuChapter(sourceHeguo, "9001", 13, "第13集", "", server.URL+"/episode/9001/c13", server.URL+"/")
+	locked.VIP = true
+	locked.VideoURL = "https://media.example.cn/episode-1.mp4"
+	if _, err := d.resolveHeguoMedia(context.Background(), Task{DramaID: "heguo:9001", Index: 13, Chapter: locked}); err == nil || !strings.Contains(err.Error(), "源站锁定") {
+		t.Fatalf("heguo locked chapter accepted unrelated page media: %v", err)
+	}
+
+	wrong := duanjuChapter(sourceHeguo, "9001", 3, "第3集", "", server.URL+"/episode/9001/wrong", server.URL+"/")
+	if _, err := d.resolveHeguoMedia(context.Background(), Task{DramaID: "heguo:9001", Index: 3, Chapter: wrong}); err == nil || !strings.Contains(err.Error(), "其他分集") {
+		t.Fatalf("heguo accepted a mismatched chapter response: %v", err)
 	}
 }
 
@@ -494,14 +682,15 @@ func TestDuanjuNiuguoResolverRejectsMissingEpisodeID(t *testing.T) {
 
 // TestDuanjuGuanguoEmptyDetailIsReportedAsUpstream 验证「Duanju Guanguo Empty Detail Is Reported As Upstream」回归场景。
 func TestDuanjuGuanguoEmptyDetailIsReportedAsUpstream(t *testing.T) {
-	d, _ := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
-		if !strings.Contains(request.URL.Path, "shortVideoDetail") {
+	d, server := duanjuFixtureDownloader(t, func(writer http.ResponseWriter, request *http.Request) {
+		if !strings.Contains(request.URL.Path, "drama/play/detail") {
 			writer.WriteHeader(http.StatusNotFound)
 			return
 		}
 		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = writer.Write([]byte(`{"code":200,"msg":"success","data":null,"title":null}`))
 	})
+	d.providerHosts[sourceGuanguo] = server.URL
 	_, _, err := d.fetchGuanguoDetail(context.Background(), "110000042659853849")
 	if err == nil {
 		t.Fatal("guanguo empty detail should fail")
