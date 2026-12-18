@@ -1,0 +1,6 @@
+usage: build_windows.py [-h] [--cn-mirrors] [--run] [--output-dir OUTPUT_DIR]
+                        [--archive] [--disable-remote-images]
+                        [--keep-publication-addresses] --license-build-config
+                        LICENSE_BUILD_CONFIG --customer-file CUSTOMER_FILE
+                        --signing-key SIGNING_KEY [--all-sources]
+build_windows.py: error: the following arguments are required: --license-build-config, --customer-file, --signing-key
