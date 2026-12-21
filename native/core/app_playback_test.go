@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -96,6 +97,57 @@ func TestNativeHLSExternalKeyDoesNotReclassifyMediaSegments(t *testing.T) {
 	body, _ = io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK || string(body) != payload {
 		t.Fatalf("HLS key corrupted segment delivery: HTTP %d, %s", response.StatusCode, body)
+	}
+}
+
+func TestNativeHLSPathContainingM3U8DoesNotReclassifyMediaSegments(t *testing.T) {
+	payload := []byte{0x47, 0x40, 0x11, 0x10, 0x00, 0x42, 0xf0, 0x25}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/m3u87/share/1080/412kb/segment.ts" {
+			t.Errorf("unexpected upstream request: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+	engine, err := newNativeEngine(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.downloads.close()
+	stream, err := newNativeStreamServer(engine.downloader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.server.Close()
+	address, token := stream.nativeOpen(providerMedia{
+		URL:      upstream.URL + "/m3u87/share/1080/master.m3u8",
+		Playlist: "#EXTM3U\n#EXTINF:5,\n412kb/segment.ts\n#EXT-X-ENDLIST\n",
+	})
+	defer stream.nativeRelease(token)
+	response, err := http.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	segment := ""
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "http://") {
+			segment = line
+		}
+	}
+	if segment == "" {
+		t.Fatal("missing rewritten segment")
+	}
+	response, err = http.Get(segment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ = io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || !bytes.Equal(body, payload) {
+		t.Fatalf("segment delivery failed: HTTP %d, %x", response.StatusCode, body)
 	}
 }
 

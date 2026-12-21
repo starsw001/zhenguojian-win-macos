@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -25,6 +27,72 @@ bool soraniLoginOrigin(Uri? uri) =>
     uri.host == 'www.sorani.net' &&
     (!uri.hasPort || uri.port == 443) &&
     uri.userInfo.isEmpty;
+
+typedef _EnsureWindowsStaNative = ffi.Uint32 Function();
+typedef _EnsureWindowsStaDart = int Function();
+
+bool _ensureWindowsSta() {
+  if (!Platform.isWindows) return true;
+  try {
+    final library = ffi.DynamicLibrary.open('guo_window.dll');
+    final ensure = library
+        .lookupFunction<_EnsureWindowsStaNative, _EnsureWindowsStaDart>(
+          'GuoEnsureWindowSta',
+        );
+    return ensure() == 1;
+  } catch (_) {
+    return false;
+  }
+}
+
+class SoraniBrowserEnvironment {
+  SoraniBrowserEnvironment._();
+
+  static final instance = SoraniBrowserEnvironment._();
+
+  Future<WebViewEnvironment?>? _future;
+
+  Future<WebViewEnvironment?> environment() async {
+    final existing = _future;
+    if (existing != null) return existing;
+    final pending = _create();
+    _future = pending;
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_future, pending)) _future = null;
+      rethrow;
+    }
+  }
+
+  Future<WebViewEnvironment?> _create() async {
+    if (!Platform.isWindows) return null;
+    if (!_ensureWindowsSta()) {
+      throw AppFailure('Windows 网页登录组件尚未初始化，请关闭本页后重新打开青空登录。');
+    }
+    try {
+      if (await WebViewEnvironment.getAvailableVersion() == null) {
+        throw AppFailure(
+          '缺少 Microsoft Edge WebView2 Runtime，无法显示青空原站登录页。请自行安装微软官方运行时后重试；软件不会自动安装组件。',
+        );
+      }
+      final support = await getApplicationSupportDirectory();
+      final folder = Directory(path.join(support.path, 'webviews', 'sorani'));
+      if (await FileSystemEntity.isLink(folder.path)) {
+        throw AppFailure('青空网页登录目录不能是链接');
+      }
+      await folder.create(recursive: true);
+      if (!_ensureWindowsSta()) {
+        throw AppFailure('Windows 网页登录组件尚未初始化，请关闭本页后重新打开青空登录。');
+      }
+      return await WebViewEnvironment.create(
+        settings: WebViewEnvironmentSettings(userDataFolder: folder.path),
+      );
+    } on PlatformException {
+      throw AppFailure('Windows 网页登录组件初始化失败，请点击“重新初始化登录页”；仍失败时完整退出软件后重试。');
+    }
+  }
+}
 
 Future<bool> openSoraniLogin(
   BuildContext context, {
@@ -57,6 +125,7 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
   WebViewEnvironment? _environment;
   late final int _profileEpoch;
   bool _ready = false, _busy = false, _connected = false;
+  bool _initializing = false;
   double _progress = 0;
   String _error = '', _notice = '';
   bool _missingRuntime = false;
@@ -74,6 +143,15 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
   }
 
   Future<void> _initialize() async {
+    if (_initializing) return;
+    _initializing = true;
+    if (mounted) {
+      setState(() {
+        _ready = false;
+        _error = '';
+        _missingRuntime = false;
+      });
+    }
     try {
       if (!_allowed) throw AppFailure('当前用户无权访问青空，请返回重新操作');
       final status = await widget.repository.sourceAccount('sorani', 'status');
@@ -81,41 +159,28 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
       _connected = status['authenticated'] == true;
       _notice = status['message'] as String? ?? '';
       if (Platform.isWindows) {
-        if (await WebViewEnvironment.getAvailableVersion() == null) {
-          _missingRuntime = true;
-          throw AppFailure(
-            '缺少 Microsoft Edge WebView2 Runtime，无法显示青空原站登录页。请自行安装微软官方运行时后重试；软件不会自动安装组件。',
-          );
-        }
-        final support = await getApplicationSupportDirectory();
-        final folder = Directory(path.join(support.path, 'webviews', 'sorani'));
-        if (await FileSystemEntity.isLink(folder.path)) {
-          throw AppFailure('青空网页登录目录不能是链接');
-        }
-        await folder.create(recursive: true);
-        final environment = await WebViewEnvironment.create(
-          settings: WebViewEnvironmentSettings(userDataFolder: folder.path),
-        );
+        final environment = await SoraniBrowserEnvironment.instance
+            .environment();
         if (!mounted || !_allowed) {
-          await environment.dispose();
           return;
         }
         _environment = environment;
       }
       if (mounted && _allowed) setState(() => _ready = true);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) {
+        setState(() {
+          _missingRuntime = error.toString().contains('WebView2 Runtime');
+          _error = error.toString();
+        });
+      }
+    } finally {
+      _initializing = false;
     }
   }
 
   @override
   void dispose() {
-    final environment = _environment;
-    if (environment != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(environment.dispose());
-      });
-    }
     super.dispose();
   }
 
@@ -157,7 +222,7 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
 (() => {
   if (location.origin !== 'https://www.sorani.net') return null;
   try {
-    const session = JSON.parse(localStorage.getItem('sorani_auth_token') || 'null');
+    const session = JSON.parse(localStorage.getItem('sorani_auth_token') || sessionStorage.getItem('sorani_auth_token') || 'null');
     return session ? JSON.stringify({accessToken: session.accessToken, refreshToken: session.refreshToken, userAgent: navigator.userAgent}) : null;
   } catch (_) { return null; }
 })()
@@ -292,6 +357,12 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
                         ),
                         child: const Text('微软官方 WebView2 下载页'),
                       ),
+                    if (_error.isNotEmpty && !_missingRuntime)
+                      OutlinedButton.icon(
+                        onPressed: _initializing ? null : _initialize,
+                        icon: const Icon(Icons.restart_alt),
+                        label: const Text('重新初始化登录页'),
+                      ),
                     if (_ready)
                       IconButton(
                         onPressed: _busy ? null : () => _controller?.reload(),
@@ -318,7 +389,7 @@ class _SoraniLoginScreenState extends State<SoraniLoginScreen> {
                       url: WebUri('https://www.sorani.net/'),
                     ),
                     initialSettings: InAppWebViewSettings(
-                      incognito: true,
+                      incognito: false,
                       isInspectable: false,
                       useShouldOverrideUrlLoading: true,
                       mediaPlaybackRequiresUserGesture: true,

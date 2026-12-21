@@ -11,12 +11,22 @@ import 'piguo_browser.dart';
 
 bool piguoAccessOrigin(Uri? uri) => piguoBrowserOrigin(uri);
 
+bool piguoAccessCatalogPage(Uri? uri) {
+  if (!piguoAccessOrigin(uri)) return false;
+  final route = uri!.path.replaceFirst(RegExp(r'/+$'), '');
+  return route == '/p/66' || route.startsWith('/p/66/c/');
+}
+
 bool piguoAccessFailure(String message) {
   final lower = message.toLowerCase();
   return lower.contains('cloudflare') ||
       lower.contains('浏览器验证') ||
       lower.contains('状态码403') ||
-      lower.contains('http 403');
+      lower.contains('http 403') ||
+      lower.contains('cannot create webviewenvironment') ||
+      lower.contains('coinitialize') ||
+      lower.contains('webview2') ||
+      message.contains('皮果浏览器');
 }
 
 final _piguoAccessCookieNames = RegExp(
@@ -169,6 +179,74 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
     return verified.values.toList(growable: false);
   }
 
+  Future<Map<String, dynamic>> _pageState(
+    InAppWebViewController controller,
+  ) async {
+    final raw = await controller.evaluateJavascript(
+      source: r'''
+(() => JSON.stringify({
+  title: document.title || '',
+  url: location.href,
+  html: document.documentElement ? document.documentElement.outerHTML : '',
+  challenge: (() => {
+    const marker = document.querySelector('#challenge-error-text, form[action*="challenge"]');
+    return /just a moment|security verification|attention required/i.test(document.title || '') ||
+      !!(marker && marker.getClientRects().length);
+  })(),
+  cards: document.querySelectorAll('a[href]').length,
+  ready: document.readyState === 'complete' || document.readyState === 'interactive',
+  userAgent: navigator.userAgent || '',
+  clientHints: navigator.userAgentData ? {
+    brands: navigator.userAgentData.brands || [],
+    mobile: navigator.userAgentData.mobile === true,
+    platform: navigator.userAgentData.platform || ''
+  } : null
+}))()
+''',
+    );
+    final value = raw is String ? jsonDecode(raw) : raw;
+    if (value is! Map) {
+      throw AppFailure('皮果原站验证页状态无效，请刷新后重试');
+    }
+    return Map<String, dynamic>.from(value);
+  }
+
+  bool _validPageState(Map<String, dynamic> page) =>
+      page['ready'] == true &&
+      page['challenge'] != true &&
+      page['cards'] is num &&
+      (page['cards'] as num) > 0 &&
+      piguoAccessOrigin(Uri.tryParse('${page['url'] ?? ''}'));
+
+  Future<Map<String, dynamic>> _catalogPage(
+    InAppWebViewController controller,
+    Map<String, dynamic> current,
+  ) async {
+    if (piguoAccessCatalogPage(Uri.tryParse('${current['url'] ?? ''}'))) {
+      return current;
+    }
+    if (mounted) {
+      setState(() => _notice = '作品页验证已通过，正在自动打开作品目录完成连接。');
+    }
+    await controller.loadUrl(urlRequest: URLRequest(url: _catalog));
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      Map<String, dynamic>? page;
+      try {
+        page = await _pageState(controller);
+      } on FormatException {
+        page = null;
+      }
+      if (page != null &&
+          _validPageState(page) &&
+          piguoAccessCatalogPage(Uri.tryParse('${page['url'] ?? ''}'))) {
+        return page;
+      }
+    }
+    throw AppFailure('作品页已经通过验证，但自动打开皮果作品目录失败，请刷新后重试');
+  }
+
   Future<void> _connect() async {
     if (_busy || !_allowed) return;
     final controller = _controller;
@@ -181,36 +259,14 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
       if (!piguoAccessOrigin(await controller.getUrl())) {
         throw AppFailure('只能连接皮果原站验证页');
       }
-      final raw = await controller.evaluateJavascript(
-        source: '''
-(() => JSON.stringify({
-  title: document.title || '',
-  url: location.href,
-  html: document.documentElement ? document.documentElement.outerHTML : '',
-  challenge: (() => {
-    const marker = document.querySelector('#challenge-error-text, form[action*="challenge"]');
-    return /just a moment|security verification|attention required/i.test(document.title || '') ||
-      !!(marker && marker.getClientRects().length);
-  })(),
-  cards: document.querySelectorAll('a[href]').length,
-  userAgent: navigator.userAgent || '',
-  clientHints: navigator.userAgentData ? {
-    brands: navigator.userAgentData.brands || [],
-    mobile: navigator.userAgentData.mobile === true,
-    platform: navigator.userAgentData.platform || ''
-  } : null
-}))()
-''',
-      );
-      final page = raw is String ? jsonDecode(raw) : raw;
-      if (page is! Map ||
-          page['challenge'] == true ||
-          (page['cards'] is! num || (page['cards'] as num) <= 0)) {
+      var page = await _pageState(controller);
+      if (!_validPageState(page)) {
         throw AppFailure('皮果原站验证尚未完成，请在下方页面手动完成后重试');
       }
+      page = await _catalogPage(controller, page);
       final verified = await _verifiedCookies(controller);
       if (!verified.any((cookie) => cookie.startsWith('cf_clearance='))) {
-        throw AppFailure('皮果作品目录已经打开，但验证状态仍在写入，请等待几秒后重试');
+        throw AppFailure('皮果原站页面已经打开，但验证状态仍在写入，请等待几秒后重试');
       }
       final userAgent = '${page['userAgent'] ?? ''}'.trim();
       if (userAgent.isEmpty) {
@@ -296,7 +352,9 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('请在下方皮果原站页面手动完成浏览器验证，看到作品目录后再连接软件。'),
+                const Text(
+                  '请在下方皮果原站页面手动完成浏览器验证；看到作品目录或作品播放页后点击连接，软件会自动打开目录确认。',
+                ),
                 const SizedBox(height: 6),
                 Text(
                   Platform.isWindows
@@ -367,7 +425,9 @@ class _PiguoAccessScreenState extends State<PiguoAccessScreen> {
                       setState(() {
                         _notice = title.toLowerCase().contains('just a moment')
                             ? '等待皮果原站浏览器验证完成。'
-                            : '皮果原站页面已打开；确认出现作品目录后点击连接。';
+                            : piguoAccessCatalogPage(uri)
+                            ? '皮果作品目录已打开，可以点击连接。'
+                            : '皮果作品页已打开，可以点击连接；软件会自动打开目录确认。';
                       });
                     },
                     onProgressChanged: (_, progress) {

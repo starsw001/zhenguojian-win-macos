@@ -47,6 +47,25 @@ type Config struct {
 	CDNURL           string
 }
 
+type providerCookieJar struct {
+	inner http.CookieJar
+	allow func(*url.URL) bool
+}
+
+func (jar *providerCookieJar) Cookies(address *url.URL) []*http.Cookie {
+	if jar == nil || jar.inner == nil || jar.allow == nil || !jar.allow(address) {
+		return nil
+	}
+	return jar.inner.Cookies(address)
+}
+
+func (jar *providerCookieJar) SetCookies(address *url.URL, cookies []*http.Cookie) {
+	if jar == nil || jar.inner == nil || jar.allow == nil || !jar.allow(address) {
+		return
+	}
+	jar.inner.SetCookies(address, cookies)
+}
+
 type Downloader struct {
 	cachePolicy              atomic.Pointer[nativeCacheLimits]
 	rankings                 rankingCache
@@ -316,6 +335,17 @@ func nativeDramaCategory(drama Drama) string {
 	return ""
 }
 
+func (d *Downloader) wuguoCookieURL(address *url.URL) bool {
+	if address == nil || address.User != nil {
+		return false
+	}
+	if providerSourceForURL(address.String()) == sourceWuguo {
+		return true
+	}
+	base, err := url.Parse(d.duanjuBaseURL(sourceWuguo))
+	return err == nil && strings.EqualFold(address.Scheme, base.Scheme) && strings.EqualFold(address.Host, base.Host)
+}
+
 // newNativeEngine 创建原生引擎。
 func newNativeEngine(directory string, defaultDownloads ...string) (*nativeEngine, error) {
 	if !filepath.IsAbs(directory) {
@@ -336,10 +366,11 @@ func newNativeEngine(directory string, defaultDownloads ...string) (*nativeEngin
 	transport.Proxy = router.proxy
 	cdn := newCDNTransport(transport, newDNSResolver(transport))
 	d.cdn = cdn
-	jar, err := cookiejar.New(nil)
+	innerJar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, err
 	}
+	jar := &providerCookieJar{inner: innerJar, allow: d.wuguoCookieURL}
 	d.client = &http.Client{Transport: newAutoProxyFallbackTransport(newHuangguoBrowserTransport(cdn, d), router, d.recordDiagnostic), Timeout: 60 * time.Second,
 		Jar: jar,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {

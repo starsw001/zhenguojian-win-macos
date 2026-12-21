@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
@@ -204,12 +204,28 @@ class PiguoBrowserSession {
   Completer<PiguoBrowserDocument>? _pending;
   Future<void> _tail = Future<void>.value();
 
-  Future<WebViewEnvironment?> environment() =>
-      _environmentFuture ??= _createEnvironment();
+  Future<WebViewEnvironment?> environment() async {
+    final existing = _environmentFuture;
+    if (existing != null) return existing;
+    final pending = _createEnvironment();
+    _environmentFuture = pending;
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_environmentFuture, pending)) _environmentFuture = null;
+      rethrow;
+    }
+  }
 
   Future<WebViewEnvironment?> _createEnvironment() async {
     if (!Platform.isWindows) return null;
-    if (await WebViewEnvironment.getAvailableVersion() == null) {
+    String? version;
+    try {
+      version = await WebViewEnvironment.getAvailableVersion();
+    } on PlatformException {
+      throw const PiguoBrowserFailure('皮果浏览器环境尚未就绪，请先到站源管理重新打开皮果验证');
+    }
+    if (version == null) {
       throw const PiguoBrowserFailure(
         '缺少 Microsoft Edge WebView2 Runtime，无法连接皮果原站',
       );
@@ -220,9 +236,13 @@ class PiguoBrowserSession {
       throw const PiguoBrowserFailure('皮果网页验证目录不能是链接');
     }
     await folder.create(recursive: true);
-    return WebViewEnvironment.create(
-      settings: WebViewEnvironmentSettings(userDataFolder: folder.path),
-    );
+    try {
+      return await WebViewEnvironment.create(
+        settings: WebViewEnvironmentSettings(userDataFolder: folder.path),
+      );
+    } on PlatformException {
+      throw const PiguoBrowserFailure('皮果浏览器环境尚未就绪，请先到站源管理重新打开皮果验证');
+    }
   }
 
   Future<T> _exclusive<T>(Future<T> Function() action) {

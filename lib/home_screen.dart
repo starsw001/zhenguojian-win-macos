@@ -700,18 +700,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _connectPiguo() async {
-    _pauseCatalog();
-    final connected = await openPiguoAccess(
-      context,
-      repository: widget.repository,
-      store: widget.store,
-    );
-    if (!mounted || !connected) return;
-    await _loadCategories(force: true);
-    if (mounted) await _load(force: true);
-  }
-
   void _changeSource(
     SourceSite source, {
     bool allSources = false,
@@ -1547,12 +1535,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? StatusPanel(
                       title: _piguoBlocked ? '皮果需要原站验证' : '暂时无法加载',
                       message: _piguoBlocked
-                          ? '${_error!}\n\n请在软件内打开皮果原站，手动完成 Cloudflare 浏览器验证；连接成功后会自动重新读取皮果目录。'
+                          ? '${_error!}\n\n请先到“站源管理”，在皮果卡片点击“皮果验证管理”完成原站验证；连接成功后返回皮果即可重新加载。'
                           : _error!,
                       onRetry: _piguoBlocked
-                          ? () => unawaited(_connectPiguo())
+                          ? () => unawaited(_manageSources())
                           : () => _load(force: true),
-                      action: _piguoBlocked ? '打开皮果验证' : '重试',
+                      action: _piguoBlocked ? '去站源管理完成验证' : '重试',
                       secondaryAction:
                           widget.repository.supportsSourceManagement
                           ? Wrap(
@@ -1563,10 +1551,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                     onPressed: () => _load(force: true),
                                     child: const Text('重新请求'),
                                   ),
-                                TextButton(
-                                  onPressed: _manageSources,
-                                  child: const Text('站源诊断'),
-                                ),
+                                if (!_piguoBlocked)
+                                  TextButton(
+                                    onPressed: _manageSources,
+                                    child: const Text('站源诊断'),
+                                  ),
                               ],
                             )
                           : null,

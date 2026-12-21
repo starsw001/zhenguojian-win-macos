@@ -32,7 +32,7 @@ func hongguoRegistrationPost(r *http.Request) bool {
 		r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 		return false
 	}
-	return hongguoRequestAt(r, hongguoPlaybackRegisterURL) || hongguoRequestAt(r, hongguoDeviceRegisterURL)
+	return hongguoRequestAt(r, hongguoPlaybackRegisterURL) || hongguoRequestAt(r, hongguoPlaybackRegisterFallbackURL) || hongguoRequestAt(r, hongguoDeviceRegisterURL)
 }
 
 func hongguoRequestAt(r *http.Request, endpoint string) bool {

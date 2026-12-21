@@ -157,7 +157,10 @@ func canonicalProviderSource(source string) string {
 		return sourceCloudFront
 	case "sorani", "sorani.net", "www.sorani.net", "api.sorani.cc", "sorani.cc":
 		return sourceSorani
-	case "guipian", "guipianwu.com", "www.guipianwu.com":
+	case "guipian", "guipianw.org", "www.guipianw.org", "guipian365.cc", "www.guipian365.cc",
+		"guipian365.com", "www.guipian365.com", "guipianwu.com", "www.guipianwu.com",
+		"guipian360.org", "www.guipian360.org", "guipianwang.com", "www.guipianwang.com",
+		"guipianwang.cc", "www.guipianwang.cc":
 		return sourceGuipian
 	case "hanxiaoquan", "jennyhow.com", "www.jennyhow.com":
 		return sourceHanxiaoquan

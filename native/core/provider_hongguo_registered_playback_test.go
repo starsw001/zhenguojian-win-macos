@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,7 +67,7 @@ func TestHongguoFreshPlaybackRegistrationIsSharedAndValidated(t *testing.T) {
 	var calls atomic.Int32
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		if request.URL.Hostname() != "log5-applog-lf.fqnovel.com" || request.Header.Get("Content-Type") != "application/octet-stream;tt-data=a" {
+		if request.URL.Hostname() != "log5-applog-lf.fqnovel.com" || request.Header.Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Error("unexpected registration route")
 		}
 		return sourceFixtureResponse(request, 200, `{"device_id_str":"123456789","install_id_str":"987654321"}`), nil
@@ -89,6 +91,22 @@ func TestHongguoFreshPlaybackRegistrationIsSharedAndValidated(t *testing.T) {
 		if device.valid() {
 			t.Fatal("server zero identity accepted")
 		}
+	}
+}
+
+func TestWuguoCookieJarDoesNotContaminateHongguoRegistration(t *testing.T) {
+	inner, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Downloader{providerHosts: map[string]string{sourceWuguo: "https://wuguo.example"}}
+	jar := &providerCookieJar{inner: inner, allow: d.wuguoCookieURL}
+	wuguo, _ := url.Parse("https://wuguo.example/index.php/vod/type/id/1.html")
+	hongguo, _ := url.Parse(hongguoPlaybackRegisterURL)
+	jar.SetCookies(wuguo, []*http.Cookie{{Name: "waf", Value: "allowed"}})
+	jar.SetCookies(hongguo, []*http.Cookie{{Name: "install_id", Value: "blocked"}})
+	if len(jar.Cookies(wuguo)) != 1 || len(jar.Cookies(hongguo)) != 0 {
+		t.Fatal("provider cookie scope leaked across sources")
 	}
 }
 

@@ -102,7 +102,7 @@ func providerSourceForURL(raw string) string {
 		return sourceDSD
 	case host == "sorani.net" || host == "www.sorani.net" || host == "api.sorani.cc" || host == "sorani.cc":
 		return sourceSorani
-	case host == "guipianwu.com" || host == "www.guipianwu.com":
+	case guipianKnownHost(host):
 		return sourceGuipian
 	case host == "jennyhow.com" || host == "www.jennyhow.com":
 		return sourceHanxiaoquan

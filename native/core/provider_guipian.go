@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -24,56 +25,46 @@ import (
 // 在 RSS 最新条目里做标题匹配，命中范围限于最新一批影片。
 
 const (
-	guipianSiteBaseURL = "https://guipianwu.com"
+	guipianSiteBaseURL = "https://guipianw.org"
 	guipianUserAgent   = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 	guipianPageSize    = 24
 )
 
+var guipianMirrorBaseURLs = []string{
+	"https://www.guipian365.cc",
+}
+
 // guipianCategories 是站点各分类页给出的可翻页叶子分类（实测均能正常翻页）。
 // 大类聚合页（1/2/4）不提供翻页且与叶子分类内容重叠，故不单独列出。
 var guipianCategories = []nativeCategory{
-	{ID: "3", Name: "恐怖片"},
-	{ID: "6", Name: "大陆鬼片"},
-	{ID: "7", Name: "日韩鬼片"},
-	{ID: "8", Name: "林正英鬼片"},
-	{ID: "9", Name: "港台鬼片"},
-	{ID: "10", Name: "泰国鬼片"},
-	{ID: "11", Name: "欧美鬼片"},
-	{ID: "31", Name: "剧情片"},
-	{ID: "12", Name: "国产剧"},
-	{ID: "13", Name: "美剧"},
-	{ID: "14", Name: "韩剧"},
-	{ID: "15", Name: "日剧"},
-	{ID: "16", Name: "泰剧"},
-	{ID: "17", Name: "港台剧"},
-	{ID: "18", Name: "其他剧"},
-	{ID: "23", Name: "日韩动漫"},
-	{ID: "24", Name: "国产动漫"},
-	{ID: "25", Name: "欧美动漫"},
-	{ID: "26", Name: "港台动漫"},
+	{ID: "1", Name: "鬼片大全"},
 }
 
 var (
 	reGuipianMainList   = regexp.MustCompile(`(?is)<ul class="row video-list video-film-list[^"]*">(.*?)</ul>`)
 	reGuipianPager      = regexp.MustCompile(`(?is)<ul\b[^>]*class=["'][^"']*\bewave-page\b[^"']*["'][^>]*>(.*?)</ul>`)
 	reGuipianPageTotal  = regexp.MustCompile(`(?is)<span\b[^>]*class=["'][^"']*\bnum\b[^"']*["'][^>]*>\s*(\d+)\s*/\s*(\d+)\s*</span>`)
-	reGuipianCard       = regexp.MustCompile(`(?is)<a class="video-link" href="/nv/(\d+)\.html"[^>]*title="([^"]*)"(.*?)</a>`)
+	reGuipianCard       = regexp.MustCompile(`(?is)<a\b([^>]*\bhref=["'](?:https?://[^/"']+)?/nv/(\d+)\.html["'][^>]*)>(.*?)</a>`)
+	reGuipianTitleAttr  = regexp.MustCompile(`(?is)\btitle=["']([^"']+)["']`)
 	reGuipianCover      = regexp.MustCompile(`(?is)data-(?:original|background)="([^"]+)"`)
-	reGuipianRemark     = regexp.MustCompile(`(?is)<div class="video-duration">(.*?)</div>`)
-	reGuipianTitle      = regexp.MustCompile(`(?is)<h1 class="media-title[^"]*">(.*?)</h1>`)
+	reGuipianRemark     = regexp.MustCompile(`(?is)<(?:div|span)\b[^>]*class=["'][^"']*(?:video-duration|remarks)[^"']*["'][^>]*>(.*?)</(?:div|span)>`)
+	reGuipianTitle      = regexp.MustCompile(`(?is)<h[12]\b[^>]*class=["'][^"']*(?:media-title|hl-dc-title)[^"']*["'][^>]*>(.*?)</h[12]>`)
 	reGuipianTitleTag   = regexp.MustCompile(`(?is)<title>(.*?)</title>`)
 	reGuipianDetailPic  = regexp.MustCompile(`(?is)<div class="detail-img"><img[^>]+src="([^"]+)"`)
-	reGuipianDetailPic2 = regexp.MustCompile(`(?is)<div class="detail-cover[^"]*"[^>]*data-original="([^"]+)"`)
-	reGuipianContent    = regexp.MustCompile(`(?is)简介：(.*?)</li>`)
-	reGuipianYear       = regexp.MustCompile(`(?is)年份：<span>(.*?)</span>`)
-	reGuipianDirector   = regexp.MustCompile(`(?is)导演：(.*?)</span>`)
-	reGuipianActor      = regexp.MustCompile(`(?is)主演：(.*?)</span>`)
+	reGuipianDetailPic2 = regexp.MustCompile(`(?is)<(?:div|span)\b[^>]*class=["'][^"']*(?:detail-cover|hl-dc-pic|hl-item-thumb)[^"']*["'][^>]*data-original="([^"]+)"`)
+	reGuipianDetailPic3 = regexp.MustCompile(`(?is)<div\b[^>]*class=["'][^"']*hl-dc-pic[^"']*["'][^>]*>.*?data-original=["']([^"']+)["']`)
+	reGuipianContent    = regexp.MustCompile(`(?is)简介：</em>(.*?)</li>|简介：(.*?)</li>`)
+	reGuipianYear       = regexp.MustCompile(`(?is)年份：</em>\s*(.*?)</li>|年份：<span>(.*?)</span>`)
+	reGuipianDirector   = regexp.MustCompile(`(?is)导演：</em>(.*?)</li>|导演：(.*?)</span>`)
+	reGuipianActor      = regexp.MustCompile(`(?is)主演：</em>(.*?)</li>|主演：(.*?)</span>`)
 	reGuipianAnchor     = regexp.MustCompile(`(?is)<a[^>]*>([^<]+)</a>`)
-	reGuipianArea       = regexp.MustCompile(`(?is)地区：<span><a[^>]*>(.*?)</a>`)
-	reGuipianStatus     = regexp.MustCompile(`(?is)状态：(.*?)</span>`)
+	reGuipianArea       = regexp.MustCompile(`(?is)地区：</em>\s*(.*?)</li>|地区：<span><a[^>]*>(.*?)</a>`)
+	reGuipianStatus     = regexp.MustCompile(`(?is)状态：</em>\s*<span[^>]*>(.*?)</span>|状态：(.*?)</span>`)
 	reGuipianTab        = regexp.MustCompile(`(?is)<li class="swiper-slide ewave-tab[^"]*" data-target="#(ewave-playlist-\d+)">([^<]+)</li>`)
 	reGuipianEpisode    = regexp.MustCompile(`(?is)<li><a title='([^']*)' href='([^']+)'`)
+	reGuipianPlayAnchor = regexp.MustCompile(`(?is)<a\b[^>]*href=["']((?:https?://[^/"']+)?/play/(\d+)-(\d+)-(\d+)\.html)["'][^>]*>(.*?)</a>`)
 	reGuipianNow        = regexp.MustCompile(`(?is)var\s+now\s*=\s*["']([^"']+)["']`)
+	reGuipianPlayerURL  = regexp.MustCompile(`(?is)var\s+player_aaaa\s*=\s*\{.*?"url"\s*:\s*"([^"]+)"`)
 	reGuipianMediaAny   = regexp.MustCompile(`(?i)https?://[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?`)
 	reGuipianLeadNum    = regexp.MustCompile(`(\d+)`)
 	reGuipianRSSItem    = regexp.MustCompile(`(?is)<item>(.*?)</item>`)
@@ -166,6 +157,43 @@ func guipianFixURL(raw string) string {
 	return parsed.String()
 }
 
+func guipianKnownHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "guipianw.org", "www.guipianw.org", "guipian365.cc", "www.guipian365.cc",
+		"guipian365.com", "www.guipian365.com", "guipianwu.com", "www.guipianwu.com",
+		"guipian360.org", "www.guipian360.org", "guipianwang.com", "www.guipianwang.com",
+		"guipianwang.cc", "www.guipianwang.cc":
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *Downloader) guipianSites() []string {
+	d.providerMu.Lock()
+	preferred := d.providerHosts[sourceGuipian]
+	d.providerMu.Unlock()
+	values := append([]string{preferred, d.cfg.GuipianURL, guipianSiteBaseURL}, guipianMirrorBaseURLs...)
+	seen := map[string]bool{}
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimRight(strings.TrimSpace(value), "/")
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+	}
+	return result
+}
+
+func (d *Downloader) guipianSite() string {
+	d.providerMu.Lock()
+	preferred := d.providerHosts[sourceGuipian]
+	d.providerMu.Unlock()
+	return strings.TrimRight(firstNonEmpty(preferred, d.cfg.GuipianURL, guipianSiteBaseURL), "/")
+}
+
 // fetchGuipianCategories 获取鬼片分类列表。
 func (d *Downloader) fetchGuipianCategories() []nativeCategory {
 	return append([]nativeCategory(nil), guipianCategories...)
@@ -173,13 +201,43 @@ func (d *Downloader) fetchGuipianCategories() []nativeCategory {
 
 // guipianGet 读取鬼片站源的页面或接口响应。
 func (d *Downloader) guipianGet(ctx context.Context, path string) (string, error) {
-	site := d.providerBaseURL(sourceGuipian)
-	address := path
-	if !strings.HasPrefix(address, "http") {
-		address = site + path
+	requestPath := strings.TrimSpace(path)
+	if parsed, err := url.Parse(requestPath); err == nil && parsed.IsAbs() {
+		if !guipianKnownHost(parsed.Hostname()) {
+			return "", errors.New("鬼片网页面地址无效")
+		}
+		requestPath = parsed.EscapedPath()
+		if requestPath == "" {
+			requestPath = "/"
+		}
+		if parsed.RawQuery != "" {
+			requestPath += "?" + parsed.RawQuery
+		}
+	}
+	if !strings.HasPrefix(requestPath, "/") {
+		return "", errors.New("鬼片网页面地址无效")
 	}
 	pageContext := context.WithValue(ctx, providerTextUserAgentKey{}, guipianUserAgent)
-	return d.fetchProviderText(pageContext, address, site+"/")
+	var last error
+	for _, site := range d.guipianSites() {
+		body, err := d.fetchProviderText(pageContext, site+requestPath, site+"/")
+		if err != nil {
+			last = err
+			continue
+		}
+		if strings.Contains(body, "<title>没有找到站点</title>") {
+			last = errors.New("鬼片网当前入口已失效")
+			continue
+		}
+		d.providerMu.Lock()
+		d.providerHosts[sourceGuipian] = site
+		d.providerMu.Unlock()
+		return body, nil
+	}
+	if last != nil {
+		return "", last
+	}
+	return "", errors.New("鬼片网暂无可用入口")
 }
 
 // parseGuipianCards 从主列表容器解析卡片。
@@ -191,18 +249,23 @@ func parseGuipianCards(body string) []Drama {
 	items := make([]Drama, 0, guipianPageSize)
 	seen := map[string]bool{}
 	for _, match := range reGuipianCard.FindAllStringSubmatch(segment, -1) {
-		id := match[1]
+		attributes, id, chunk := match[1], match[2], match[3]
 		if !guipianNumericID(id) || seen[id] {
 			continue
 		}
-		title := guipianClean(match[2])
-		chunk := match[3]
+		title := ""
+		if titleMatch := reGuipianTitleAttr.FindStringSubmatch(attributes); len(titleMatch) > 1 {
+			title = guipianClean(titleMatch[1])
+		}
+		if title == "" {
+			title = guipianClean(chunk)
+		}
 		if title == "" {
 			continue
 		}
 		seen[id] = true
 		cover := ""
-		if coverMatch := reGuipianCover.FindStringSubmatch(chunk); len(coverMatch) > 1 {
+		if coverMatch := reGuipianCover.FindStringSubmatch(attributes + chunk); len(coverMatch) > 1 {
 			cover = guipianFixURL(coverMatch[1])
 		}
 		remark := ""
@@ -263,11 +326,7 @@ func (d *Downloader) fetchGuipianCatalogPage(ctx context.Context, page int, cate
 	if category == "" {
 		category = guipianCategories[0].ID
 	}
-	path := "/list/" + category + ".html"
-	if page > 1 {
-		path = fmt.Sprintf("/list/%s_%d.html", category, page)
-	}
-	body, err := d.guipianGet(ctx, path)
+	body, err := d.guipianGet(ctx, "/map.html")
 	if err != nil {
 		return nil, false, err
 	}
@@ -275,14 +334,25 @@ func (d *Downloader) fetchGuipianCatalogPage(ctx context.Context, page int, cate
 	if len(items) == 0 {
 		return []Drama{}, false, nil
 	}
-	pageCount := guipianPageCount(body, category, page, len(items))
-	return items, page < pageCount, nil
+	start := (page - 1) * guipianPageSize
+	if start >= len(items) {
+		return []Drama{}, false, nil
+	}
+	end := start + guipianPageSize
+	if end > len(items) {
+		end = len(items)
+	}
+	return items[start:end], end < len(items), nil
 }
 
 // guipianExtractField 提取鬼片字段。
 func guipianExtractField(body, label string, re *regexp.Regexp) string {
 	if match := re.FindStringSubmatch(body); len(match) > 1 {
-		return guipianClean(match[1])
+		for _, value := range match[1:] {
+			if value = guipianClean(value); value != "" {
+				return value
+			}
+		}
 	}
 	return ""
 }
@@ -293,100 +363,86 @@ func guipianActors(body string) string {
 	if len(match) < 2 {
 		return ""
 	}
+	segment := ""
+	for _, value := range match[1:] {
+		if strings.TrimSpace(value) != "" {
+			segment = value
+			break
+		}
+	}
 	names := make([]string, 0, 8)
-	for _, anchor := range reGuipianAnchor.FindAllStringSubmatch(match[1], -1) {
+	for _, anchor := range reGuipianAnchor.FindAllStringSubmatch(segment, -1) {
 		if name := guipianClean(anchor[1]); name != "" {
 			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
-		return guipianClean(match[1])
+		return guipianClean(segment)
 	}
 	return strings.Join(names, " ")
 }
 
 // guipianPickPlaylist 选出分集最多的一条线路。
 func guipianPickPlaylist(body string, sourceIDs ...string) (string, []Chapter, error) {
-	tabs := reGuipianTab.FindAllStringSubmatch(body, -1)
-	if len(tabs) == 0 {
-		return "", nil, errors.New("鬼片网未找到可用播放线路")
+	groups := map[string][]Chapter{}
+	lineOrder := []string{}
+	seen := map[string]bool{}
+	add := func(href, title string) {
+		playURL := guipianPlayURL(href)
+		parts := reGuipianPlayAnchor.FindStringSubmatch(`<a href="` + playURL + `"></a>`)
+		if playURL == "" || len(parts) < 5 || seen[playURL] {
+			return
+		}
+		if len(sourceIDs) > 0 && parts[2] != sourceIDs[0] {
+			return
+		}
+		line := parts[3]
+		order, err := strconv.Atoi(parts[4])
+		if err != nil || order < 1 || order > 100000 {
+			return
+		}
+		seen[playURL] = true
+		if _, exists := groups[line]; !exists {
+			lineOrder = append(lineOrder, line)
+		}
+		title = guipianClean(title)
+		if title == "" {
+			title = fmt.Sprintf("第 %d 集", order)
+		}
+		groups[line] = append(groups[line], Chapter{
+			ID:             providerChapterID(sourceGuipian, "", playURL),
+			Source:         sourceGuipian,
+			Title:          truncate(title, 128),
+			CurrentEpisode: rawEpisode(order),
+			VideoURL:       "guipian-play://" + playURL,
+			PageURL:        playURL,
+			Referer:        guipianSiteBaseURL + "/",
+		})
 	}
-	site := guipianSiteBaseURL
+	for _, match := range reGuipianPlayAnchor.FindAllStringSubmatch(body, -1) {
+		add(match[1], match[5])
+	}
+	for _, match := range reGuipianEpisode.FindAllStringSubmatch(body, -1) {
+		add(match[2], match[1])
+	}
 	bestName := ""
 	var best []Chapter
 	var allChapters []Chapter
-	playID := regexp.MustCompile(`/play/(\d+)-`)
-	seen := map[string]bool{}
-	for _, tab := range tabs {
-		anchor, name := tab[1], strings.TrimSpace(tab[2])
-		if anchor == "" || seen[anchor] {
-			continue
-		}
-		seen[anchor] = true
-		// Go RE2 不支持 lookahead，改用显式字符串截断：从本容器标记之后
-		// 截到下一个 playlist-slide 或 </section>，避免消耗式分组吃掉下一条线路的开头。
-		marker := fmt.Sprintf(`id="%s"`, anchor)
-		start := strings.Index(body, marker)
-		if start < 0 {
-			continue
-		}
-		segment := body[start+len(marker):]
-		if end := strings.Index(segment, `<div class="playlist-slide`); end >= 0 {
-			segment = segment[:end]
-		} else if end := strings.Index(segment, `</section>`); end >= 0 {
-			segment = segment[:end]
-		}
-		var chapters []Chapter
-		seenPath := map[string]bool{}
-		for index, ep := range reGuipianEpisode.FindAllStringSubmatch(segment, -1) {
-			epTitle := guipianClean(ep[1])
-			href := strings.TrimSpace(ep[2])
-			if href == "" {
-				continue
-			}
-			playURL := guipianPlayURL(href)
-			if playURL == "" || seenPath[playURL] {
-				continue
-			}
-			if len(sourceIDs) > 0 {
-				match := playID.FindStringSubmatch(playURL)
-				if len(match) != 2 || match[1] != sourceIDs[0] {
-					continue
-				}
-			}
-			seenPath[playURL] = true
-			order := index + 1
-			if num := reGuipianLeadNum.FindString(epTitle); num != "" {
-				if parsed, err := strconv.Atoi(num); err == nil && parsed > 0 && parsed <= 100000 {
-					order = parsed
-				}
-			}
-			if epTitle == "" {
-				epTitle = fmt.Sprintf("第 %d 集", order)
-			}
-			chapters = append(chapters, Chapter{
-				ID:             providerChapterID(sourceGuipian, "", playURL),
-				Source:         sourceGuipian,
-				Title:          truncate(epTitle, 128),
-				CurrentEpisode: rawEpisode(order),
-				VideoURL:       "guipian-play://" + playURL,
-				PageURL:        playURL,
-				Referer:        site + "/",
-			})
-		}
+	for _, line := range lineOrder {
+		chapters := groups[line]
+		sort.SliceStable(chapters, func(i, j int) bool {
+			left, _ := strconv.Atoi(chapters[i].EpisodeString(i + 1))
+			right, _ := strconv.Atoi(chapters[j].EpisodeString(j + 1))
+			return left < right
+		})
 		allChapters = append(allChapters, chapters...)
 		if len(chapters) > len(best) {
-			best, bestName = chapters, name
+			best, bestName = chapters, "线路 "+line
 		}
 	}
 	if len(best) == 0 {
 		return "", nil, errors.New("鬼片网线路暂无可播放分集")
 	}
-	sort.SliceStable(best, func(i, j int) bool {
-		left, _ := strconv.Atoi(best[i].EpisodeString(i + 1))
-		right, _ := strconv.Atoi(best[j].EpisodeString(j + 1))
-		return left < right
-	})
 	return bestName, attachChapterRoutes(best, allChapters), nil
 }
 
@@ -403,8 +459,7 @@ func guipianPlayURL(href string) string {
 	if err != nil || parsed.User != nil {
 		return ""
 	}
-	host := strings.ToLower(parsed.Hostname())
-	if host != "guipianwu.com" && host != "www.guipianwu.com" {
+	if parsed.Scheme != "https" || !guipianKnownHost(parsed.Hostname()) {
 		return ""
 	}
 	if !strings.HasSuffix(strings.ToLower(parsed.Path), ".html") || !strings.Contains(parsed.Path, "/play/") {
@@ -441,6 +496,11 @@ func (d *Downloader) fetchGuipianDetail(ctx context.Context, sourceID string) (D
 	}
 	if cover == "" {
 		if match := reGuipianDetailPic2.FindStringSubmatch(body); len(match) > 1 {
+			cover = guipianFixURL(match[1])
+		}
+	}
+	if cover == "" {
+		if match := reGuipianDetailPic3.FindStringSubmatch(body); len(match) > 1 {
 			cover = guipianFixURL(match[1])
 		}
 	}
@@ -520,6 +580,12 @@ func (d *Downloader) resolveGuipianMedia(ctx context.Context, task Task) (provid
 		address = strings.TrimSpace(match[1])
 	}
 	if address == "" {
+		if match := reGuipianPlayerURL.FindStringSubmatch(body); len(match) > 1 {
+			_ = json.Unmarshal([]byte(`"`+match[1]+`"`), &address)
+			address = strings.TrimSpace(address)
+		}
+	}
+	if address == "" {
 		address = reGuipianMediaAny.FindString(body)
 	}
 	if address == "" {
@@ -535,7 +601,7 @@ func (d *Downloader) resolveGuipianMedia(ctx context.Context, task Task) (provid
 	if err != nil {
 		return providerMedia{}, errors.New("鬼片网播放地址无效")
 	}
-	referer := guipianSiteBaseURL + "/"
+	referer := d.guipianSite() + "/"
 	media := providerMedia{URL: address, Referer: referer}
 	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
 		return d.prepareWebProviderMedia(ctx, media, "鬼片网")
@@ -549,7 +615,7 @@ func (d *Downloader) searchGuipian(ctx context.Context, page int, query string) 
 	if query == "" || len(query) > 256 {
 		return nil, false, errors.New("鬼片网搜索关键词无效")
 	}
-	body, err := d.guipianGet(ctx, "/xml/rss.xml")
+	body, err := d.guipianGet(ctx, "/rss/index.xml")
 	if err != nil {
 		return nil, false, err
 	}

@@ -1016,21 +1016,21 @@ const huangguoPublicationSeedJSON = `[
     "url": "https://huangguoai.pages.dev",
     "state": "ok",
     "message": "打包时读取40个最新地址，按三发布页顺序去重后新增40个；未执行远程脚本",
-    "checkedAt": "2026-12-18T16:49:56+08:00",
+    "checkedAt": "2026-12-18T18:34:25+08:00",
     "added": 40
   },
   {
     "url": "https://huang-guo.pages.dev",
     "state": "ok",
     "message": "打包时读取40个最新地址，按三发布页顺序去重后新增0个；未执行远程脚本",
-    "checkedAt": "2026-12-18T16:49:56+08:00",
+    "checkedAt": "2026-12-18T18:34:25+08:00",
     "added": 0
   },
   {
     "url": "https://huangguoai.ai",
     "state": "ok",
     "message": "打包时读取3个最新地址，按三发布页顺序去重后新增2个；未执行远程脚本",
-    "checkedAt": "2026-12-18T16:49:56+08:00",
+    "checkedAt": "2026-12-18T18:34:25+08:00",
     "added": 2
   }
 ]`

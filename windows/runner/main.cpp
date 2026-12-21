@@ -75,6 +75,10 @@ GuoConfigureLocalMediaProxyBypass() {
   return environmentUpdated && runtimeUpdated == 0;
 }
 
+extern "C" __declspec(dllexport) unsigned WINAPI GuoEnsureWindowSta() {
+  return SUCCEEDED(::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+}
+
 extern "C" __declspec(dllexport) int WINAPI GuoRunWindow() {
   GuoConfigureLocalMediaProxyBypass();
 
@@ -86,7 +90,7 @@ extern "C" __declspec(dllexport) int WINAPI GuoRunWindow() {
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const bool com_initialized = GuoEnsureWindowSta() != 0;
 
   flutter::DartProject project(L"data");
 
@@ -99,6 +103,9 @@ extern "C" __declspec(dllexport) int WINAPI GuoRunWindow() {
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
   if (!window.Create(APP_WINDOW_TITLE, origin, size)) {
+    if (com_initialized) {
+      ::CoUninitialize();
+    }
     return EXIT_FAILURE;
   }
   window.SetCloseToTray(true);
@@ -110,6 +117,8 @@ extern "C" __declspec(dllexport) int WINAPI GuoRunWindow() {
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  if (com_initialized) {
+    ::CoUninitialize();
+  }
   return EXIT_SUCCESS;
 }

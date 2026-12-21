@@ -14,8 +14,9 @@ import (
 )
 
 const hongguoPlaybackDeviceVersion = 2
-const hongguoPlaybackRegisterURL = "https://log.snssdk.com/service/2/device_register/?aid=8662&app_name=novelread"
-const hongguoRegisteredPlaybackUserAgent = hongguoPlaybackRegistrationUserAgent
+const hongguoPlaybackRegisterURL = "https://log5-applog-lf.fqnovel.com/service/2/device_register/?aid=8662&app_name=novelread"
+const hongguoPlaybackRegisterFallbackURL = "https://log.snssdk.com/service/2/device_register/?aid=8662&app_name=novelread"
+const hongguoRegisteredPlaybackUserAgent = hongguoAppUserAgent
 
 type hongguoPlaybackDevice struct {
 	Version   int                     `json:"version"`
@@ -67,22 +68,30 @@ func (d *Downloader) hongguoPlaybackDevice(ctx context.Context) (hongguoPlayback
 			return device, &hongguoPlaybackResponseError{"红果已保存的播放设备信息无效，原文件保留，请检查应用数据目录"}
 		}
 		if device.Version != hongguoPlaybackDeviceVersion {
-			device, err = d.registerHongguoPlaybackDevice(ctx)
-			if err != nil {
-				return device, err
+			device.Version = hongguoPlaybackDeviceVersion
+			if device.ClientID == "" {
+				device.ClientID = uuidLike()
 			}
 			writeDevice = true
 		}
 	} else if !os.IsNotExist(err) {
 		return device, fmt.Errorf("无法读取红果播放设备信息：%w", err)
 	} else {
-		device, err = d.registerHongguoPlaybackDevice(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				client.playbackDeviceErr = err
-				client.playbackDeviceRetryAt = time.Now().Add(time.Minute)
+		client.mu.Lock()
+		catalogDevice := hongguoPlaybackDevice{Version: hongguoPlaybackDeviceVersion, DeviceID: client.state.DeviceID, InstallID: client.state.InstallID, ClientID: uuidLike()}
+		catalogRegistered := client.state.Registered
+		client.mu.Unlock()
+		if catalogRegistered && catalogDevice.valid() {
+			device = catalogDevice
+		} else {
+			device, err = d.registerHongguoPlaybackDevice(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					client.playbackDeviceErr = err
+					client.playbackDeviceRetryAt = time.Now().Add(15 * time.Second)
+				}
+				return device, err
 			}
-			return device, err
 		}
 		writeDevice = true
 	}
@@ -125,18 +134,30 @@ func (d *Downloader) registerHongguoPlaybackDevice(ctx context.Context) (hongguo
 		"User-Agent": hongguoPlaybackRegistrationUserAgent, "Accept-Encoding": "identity",
 		"Accept": "application/json", "Content-Type": "application/json; charset=utf-8",
 	}
-	response, err := d.hongguoMultiFetchJSON(ctx, hongguoPlaybackRegisterURL, http.MethodPost, headers, body, nil)
-	if err != nil {
-		return hongguoPlaybackDevice{}, err
+	var lastErr error
+	for _, address := range []string{hongguoPlaybackRegisterURL, hongguoPlaybackRegisterFallbackURL} {
+		response, requestErr := d.hongguoMultiFetchJSON(ctx, address, http.MethodPost, headers, body, nil)
+		if requestErr != nil {
+			if ctx.Err() != nil || errors.Is(requestErr, errNativeMediaAccessStop) {
+				return hongguoPlaybackDevice{}, requestErr
+			}
+			lastErr = requestErr
+			continue
+		}
+		if code := firstNonEmpty(mapString(response, "code", "Code"), "0"); code != "0" {
+			lastErr = &hongguoPlaybackResponseError{"红果播放设备注册未获接受，请确认源站合法访问条件"}
+			continue
+		}
+		device := hongguoPlaybackDevice{Version: hongguoPlaybackDeviceVersion, DeviceID: mapString(response, "device_id_str", "device_id"), InstallID: mapString(response, "install_id_str", "install_id", "iid"), ClientID: clientID}
+		if device.valid() {
+			return device, nil
+		}
+		lastErr = &hongguoPlaybackResponseError{"红果播放设备注册未返回有效身份"}
 	}
-	if code := firstNonEmpty(mapString(response, "code", "Code"), "0"); code != "0" {
-		return hongguoPlaybackDevice{}, &hongguoPlaybackResponseError{"红果播放设备注册未获接受，请确认源站合法访问条件"}
+	if lastErr != nil {
+		return hongguoPlaybackDevice{}, lastErr
 	}
-	device := hongguoPlaybackDevice{Version: hongguoPlaybackDeviceVersion, DeviceID: mapString(response, "device_id_str", "device_id"), InstallID: mapString(response, "install_id_str", "install_id", "iid"), ClientID: clientID}
-	if !device.valid() {
-		return device, &hongguoPlaybackResponseError{"红果播放设备注册未返回有效身份，未自动轮换或使用临时设备号"}
-	}
-	return device, nil
+	return hongguoPlaybackDevice{}, &hongguoPlaybackResponseError{"红果播放设备注册未返回有效身份"}
 }
 
 // hongguoStopPlaybackFallback 判断红果播放错误是否要求停止后续回退。
