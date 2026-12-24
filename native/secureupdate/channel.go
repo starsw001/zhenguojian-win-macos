@@ -152,7 +152,7 @@ func parseReleasePage(raw []byte) (PublishedRelease, error) {
 
 // LatestPublishedRelease 从配置的发布渠道读取当前最新版本信息。
 func LatestPublishedRelease(ctx context.Context, c *http.Client) (PublishedRelease, error) {
-	feedCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	feedCtx, stop := context.WithTimeout(ctx, 28*time.Second)
 	b, e := readWeb(feedCtx, c, ReleaseFeedURL, 2<<20)
 	stop()
 	if e == nil {

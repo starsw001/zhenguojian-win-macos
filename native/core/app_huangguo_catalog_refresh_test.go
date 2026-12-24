@@ -82,7 +82,9 @@ func TestStartupAICatalogTraversesAllPagesAndPreservesExistingData(t *testing.T)
 	engine.sourceRecords[sourceHuangguoAI] = nativeSourceRecord{MetadataCursor: "keep-cursor"}
 	engine.scheduleHuangguoStartupCatalog()
 	status := awaitFullAICatalogFixture(t, engine)
-	if status.Error != "" || status.Count != 960 || status.Completed != 40 || status.Total != 40 || reads.Load() != 40 {
+	expectedPages := len(nativeAICategories) * 10
+	expectedRows := expectedPages * 24
+	if status.Error != "" || status.Count != expectedRows || status.Completed != expectedPages || status.Total != expectedPages || reads.Load() != int32(expectedPages) {
 		t.Fatal("full catalog was truncated or not saved", status.Count, status.Completed, status.Total, status.Error, reads.Load())
 	}
 	result := engine.searchHuangguoCatalog("普通末页新剧", 1)
@@ -217,6 +219,44 @@ func TestHuangguoCatalogPrefersNewPublicationOverReachablePermanentPage(t *testi
 	origin, _, err := engine.downloader.chooseHuangguoCatalogOrigin(context.Background())
 	if err != nil || origin != "https://fresh.example.org" {
 		t.Fatal("a reachable permanent page displaced the newly published entry", origin, err)
+	}
+}
+
+func TestHuangguoCatalogKeepsAIPublicationWhenOptionalPermanentIsBlocked(t *testing.T) {
+	oldPublications, oldPermanent := huangguoPublicationURLs, huangguoAIPermanentURLs
+	huangguoPublicationURLs = []string{"https://ai-publication.example", huangguoVideoPublicationURL}
+	huangguoAIPermanentURLs = []string{"https://permanent.example"}
+	t.Cleanup(func() {
+		huangguoPublicationURLs, huangguoAIPermanentURLs = oldPublications, oldPermanent
+	})
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "ai-publication.example":
+			return sourceFixtureResponse(request, 200, `<a href="https://fresh.example.org/">最新地址</a>`), nil
+		case "permanent.example":
+			return sourceFixtureResponse(request, 403, "ordinary access denied"), nil
+		case "huangguo-publish.com":
+			t.Fatal("AI catalog requested the theater publication")
+		}
+		t.Fatalf("unexpected request: %s", request.URL)
+		return nil, nil
+	})
+	session, err := d.loadHuangguoCatalogOrigins(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(session.roots) == 0 || session.roots[0] != "https://fresh.example.org" || len(session.failures) == 0 {
+		t.Fatalf("optional permanent entry displaced the AI publication: roots=%v failures=%v", session.roots, session.failures)
+	}
+	_, publications, _ := d.huangguoMirrorStore().snapshot()
+	found := false
+	for _, publication := range publications {
+		if publication.URL == "https://permanent.example" {
+			found = publication.State == "failed" && strings.Contains(publication.Message, "403")
+		}
+	}
+	if !found {
+		t.Fatal("optional permanent failure was not retained in history")
 	}
 }
 

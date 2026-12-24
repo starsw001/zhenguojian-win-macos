@@ -62,7 +62,7 @@ func (transport *huangguoBrowserTransport) matches(request *http.Request) bool {
 	return (request.Method == http.MethodGet || request.Method == http.MethodHead) &&
 		(request.URL.Scheme == "http" || request.URL.Scheme == "https") &&
 		(strings.EqualFold(request.URL.Host, transport.host) ||
-			strings.EqualFold(request.URL.Hostname(), "huangguo.video") ||
+			huangguoVideoHost(request.URL.Hostname()) ||
 			duanjuBrowserHosts[strings.ToLower(request.URL.Hostname())])
 }
 

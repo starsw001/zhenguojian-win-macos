@@ -89,16 +89,18 @@ func (i Install) Supervise(start StartChild, timeout time.Duration, notice func(
 			continue
 		}
 		done := child.Done()
+		trialExited := false
+		trialExitCode := 0
 		if trial {
 			deadline := time.NewTimer(timeout)
 			tick := time.NewTicker(100 * time.Millisecond)
 			ok := false
-			exited := false
 		wait:
 			for {
 				select {
-				case <-done:
-					exited = true
+				case trialExitCode = <-done:
+					trialExited = true
+					ok = trialExitCode == 0 && i.Ready(token)
 					break wait
 				case <-deadline.C:
 					break wait
@@ -114,9 +116,9 @@ func (i Install) Supervise(start StartChild, timeout time.Duration, notice func(
 			os.Remove(filepath.Join(i.Cache, "ready-"+token))
 			if ok {
 				select {
-				case <-done:
-					ok = false
-					exited = true
+				case trialExitCode = <-done:
+					ok = trialExitCode == 0 && i.Ready(token)
+					trialExited = true
 				default:
 				}
 			}
@@ -125,7 +127,7 @@ func (i Install) Supervise(start StartChild, timeout time.Duration, notice func(
 				ok = err == nil
 			}
 			if !ok {
-				if !exited {
+				if !trialExited {
 					child.Stop()
 					<-done
 				}
@@ -137,7 +139,12 @@ func (i Install) Supervise(start StartChild, timeout time.Duration, notice func(
 			current = target
 			trial = false
 		}
-		code := <-done
+		code := 0
+		if trialExited {
+			code = trialExitCode
+		} else {
+			code = <-done
+		}
 		if code != RestartCode {
 			if code != 0 && current != "" {
 				old := i.Selection()

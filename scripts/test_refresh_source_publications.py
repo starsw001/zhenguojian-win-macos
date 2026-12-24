@@ -5,15 +5,17 @@ import unittest
 from pathlib import Path
 
 from refresh_source_publications import (DISCOVERY_ADDRESSES, PERMANENT_ADDRESSES,
-                                         PUBLICATIONS, PublicationRefreshError,
-                                         configured_proxy, normalize_origin,
+                                         PUBLICATIONS, PUBLICATION_KINDS, PublicationRefreshError,
+                                         collect_publications, configured_proxy, normalize_origin,
                                          parse_publication, refresh)
 
 
 class PublicationRefreshTests(unittest.TestCase):
-    def test_three_publications_are_the_only_authoritative_build_sources(self):
+    def test_authoritative_build_sources_include_huangguo_theater(self):
         self.assertEqual(PERMANENT_ADDRESSES, ('https://huangguoai.com',))
-        self.assertEqual(PUBLICATIONS, ('https://huangguoai.pages.dev', 'https://huang-guo.pages.dev', 'https://huangguoai.ai'))
+        self.assertEqual(PUBLICATIONS, ('https://huangguoai.pages.dev', 'https://huang-guo.pages.dev',
+                                        'https://huangguoai.ai', 'https://huangguo-publish.com'))
+        self.assertEqual(PUBLICATION_KINDS, {'https://huangguo-publish.com': 'huangguo-video'})
         self.assertEqual(DISCOVERY_ADDRESSES, PUBLICATIONS)
 
     def test_normalization_excludes_credentials_downloads_and_nonpublic_origins(self):
@@ -21,7 +23,7 @@ class PublicationRefreshTests(unittest.TestCase):
         for value in ['http://mirror.example.org', 'https://127.0.0.1', 'https://user:token@example.org',
                       'https://mirror.example.org/video/1', 'https://mirror.example.org/?token=x',
                       'https://huangguoai.pages.dev', 'https://huangguoai.com', 'https://x.com/user',
-                      'https://host.local']:
+                      'https://huangguo-publish.com', 'https://host.local']:
             self.assertIsNone(normalize_origin(value), value)
 
     def test_only_entry_links_and_data_are_parsed_without_executing_scripts(self):
@@ -71,6 +73,7 @@ class PublicationRefreshTests(unittest.TestCase):
             result = refresh(file, fetch, ['https://one.release', 'https://two.release', 'https://three.release'], date='2026-10-26')
             records = json.loads(file.read_text(encoding='utf-8'))
             self.assertEqual([row['origin'] for row in records], ['https://one.example.org', 'https://two.example.org', 'https://three.example.org'])
+            self.assertTrue(all(row['kind'] == 'huangguoai' for row in records))
             self.assertEqual(result['staleCandidatesReplaced'], 1)
             self.assertFalse(result['oldRecordsRetained'])
             self.assertTrue(result['catalogFallbackEnabled'])
@@ -128,6 +131,14 @@ class PublicationRefreshTests(unittest.TestCase):
             self.assertEqual([row['origin'] for row in rows], ['https://one.example.org', 'https://two.example.org', 'https://three.example.org'])
             self.assertTrue(all(row['origin'] == row['effectiveOrigin'] and row['state'] == 'pending' for row in rows))
             self.assertTrue(all(not row['poster'] and not row['playback'] for row in rows))
+
+    def test_huangguo_theater_publication_marks_video_candidates(self):
+        records, results = collect_publications(
+            lambda _: '<a href="https://huangguoai.world">推荐线路</a>',
+            ['https://huangguo-publish.com'], '2026-12-23', '2026-12-23T00:00:00+08:00')
+        self.assertEqual(records, [{'origin': 'https://huangguoai.world', 'kind': 'huangguo-video',
+                                    'addedOn': '2026-12-23', 'addedFrom': 'https://huangguo-publish.com'}])
+        self.assertEqual(results[0]['kind'], 'huangguo-video')
 
     def test_proxy_configuration_uses_http_proxy_for_https_fallback(self):
         self.assertEqual(configured_proxy({'HTTP_PROXY': 'http://127.0.0.1:10808'}), 'http://127.0.0.1:10808')

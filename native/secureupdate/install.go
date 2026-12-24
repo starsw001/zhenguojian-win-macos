@@ -336,7 +336,7 @@ func (i Install) ApplyStaged(slot string, validate func(string) error) (string, 
 	}
 	for _, name := range runtimeNames(newManifest) {
 		if err = copyAtomic(filepath.Join(source, filepath.FromSlash(name)), filepath.Join(i.Root, filepath.FromSlash(name)), false); err != nil {
-			return fail(err)
+			return fail(fmt.Errorf("覆盖运行文件 %s：%w", name, err))
 		}
 	}
 	for name := range oldManifest.Files {

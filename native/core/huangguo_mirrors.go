@@ -119,6 +119,13 @@ func huangguoSource(source string) bool {
 	return source == sourceHuangguoAI || source == sourceHuangguoVideo
 }
 
+func huangguoPublicationSource(publication string) string {
+	if normalizeHuangguoOrigin(publication) == normalizeHuangguoOrigin(huangguoVideoPublicationURL) {
+		return sourceHuangguoVideo
+	}
+	return sourceHuangguoAI
+}
+
 // huangguoMirrorStore 返回黄果镜像更新存储。
 func (d *Downloader) huangguoMirrorStore() *huangguoMirrorRegistry {
 	d.huangguoMirrorOnce.Do(func() {
@@ -167,10 +174,20 @@ func (d *Downloader) huangguoMirrorStore() *huangguoMirrorRegistry {
 		var candidates []huangguoMirrorRecord
 		_ = json.Unmarshal([]byte(huangguoPublicationCandidateJSON), &candidates)
 		for _, candidate := range candidates {
-			r.appendLocked(candidate.Origin, candidate.AddedOn, candidate.AddedFrom)
+			index := r.appendLocked(candidate.Origin, candidate.AddedOn, candidate.AddedFrom)
+			if index >= 0 && huangguoSource(candidate.Kind) && (r.disk.Mirrors[index].Kind == "" || r.disk.Mirrors[index].Kind == "unknown") {
+				r.disk.Mirrors[index].Kind = candidate.Kind
+			}
 		}
 		for _, origin := range huangguoPendingBaseURLs {
 			r.appendLocked(origin, "2026-11-13", "用户登记")
+		}
+		for _, origin := range huangguoVideoFallbackURLs {
+			index := r.appendLocked(origin, "2026-12-23", huangguoVideoPublicationURL)
+			if index >= 0 && (r.disk.Mirrors[index].Kind == "" || r.disk.Mirrors[index].Kind == "unknown") {
+				r.disk.Mirrors[index].Kind = sourceHuangguoVideo
+				r.disk.Mirrors[index].Message = "固定备用地址；主站失败后按顺序尝试，本次打包未联网验证"
+			}
 		}
 		for _, origin := range []string{d.providerBaseURL(sourceHuangguoAI), d.providerBaseURL(sourceHuangguoVideo)} {
 			r.appendLocked(origin, "2026-10-23", "原有主站或备用地址")
@@ -352,6 +369,9 @@ func (d *Downloader) providerSourceForURL(raw string) string {
 
 // usableHuangguoMirror 判断镜像记录是否满足当前候选筛选条件。
 func usableHuangguoMirror(entry huangguoMirrorRecord, source string) bool {
+	if source == sourceHuangguoAI && entry.Kind == source && entry.State == "catalog" && entry.DuplicateOf == "" {
+		return entry.Browse && entry.CatalogCount > 0
+	}
 	if source == sourceHuangguoVideo && entry.Kind == source && entry.State == "connected" && entry.DuplicateOf == "" {
 		return entry.Browse && entry.Selection && entry.MediaReachable && entry.Poster && entry.PosterWidth > 0 && entry.PosterHeight > 0 && entry.PosterBytes > 0
 	}
@@ -382,19 +402,24 @@ func (d *Downloader) huangguoCandidates(source, raw string) []string {
 		}
 		return entries[i].CheckedAt.After(entries[j].CheckedAt)
 	})
-	if anchorDate != "" {
+	if source != sourceHuangguoVideo && anchorDate != "" {
 		for _, entry := range entries {
 			if usableHuangguoMirror(entry, source) && entry.AddedOn > anchorDate {
 				origins = append(origins, entry.Origin)
 			}
 		}
 	}
-	for _, entry := range entries {
-		if preferred != "" && usableHuangguoMirror(entry, source) && (entry.Origin == preferred || entry.EffectiveOrigin == preferred) {
-			origins = append(origins, entry.Origin)
+	if source == sourceHuangguoVideo {
+		origins = append(origins, d.providerBaseURL(source))
+		origins = append(origins, huangguoVideoFallbackURLs...)
+	} else {
+		for _, entry := range entries {
+			if preferred != "" && usableHuangguoMirror(entry, source) && (entry.Origin == preferred || entry.EffectiveOrigin == preferred) {
+				origins = append(origins, entry.Origin)
+			}
 		}
+		origins = append(origins, d.providerBaseURL(source))
 	}
-	origins = append(origins, d.providerBaseURL(source))
 	for _, entry := range entries {
 		if usableHuangguoMirror(entry, source) {
 			origins = append(origins, entry.Origin)
@@ -417,6 +442,20 @@ func (d *Downloader) huangguoCandidates(source, raw string) []string {
 		}
 	}
 	return result
+}
+
+func hasUntriedHuangguoVideoFallback(candidates []string, tried map[string]bool) bool {
+	fallbacks := map[string]bool{}
+	for _, raw := range huangguoVideoFallbackURLs {
+		fallbacks[normalizeHuangguoOrigin(raw)] = true
+	}
+	for _, candidate := range candidates {
+		parsed, err := url.Parse(candidate)
+		if err == nil && fallbacks[providerMediaOrigin(parsed)] && !tried[candidate] {
+			return true
+		}
+	}
+	return false
 }
 
 // markHuangguoFailure 记录镜像请求失败与对应的后续检查状态。
@@ -444,7 +483,7 @@ func (engine *nativeEngine) checkHuangguoMirrors(ctx context.Context, source str
 	if !huangguoSource(source) {
 		return errors.New("当前站源不是黄果")
 	}
-	if source == sourceHuangguoVideo {
+	if source == sourceHuangguoAI || source == sourceHuangguoVideo {
 		ctx = context.WithValue(ctx, sourceConnectivityOnlyKey{}, true)
 	}
 	d := engine.downloader

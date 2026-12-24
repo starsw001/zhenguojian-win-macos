@@ -34,10 +34,10 @@ func mediaRequestHeaders(request *http.Request, referer string) {
 	}
 }
 
-// isHuangguoVideoURL 判断是否为黄果视频URL。
+// isHuangguoVideoURL 判断是否为黄果剧场URL。
 func (d *Downloader) isHuangguoVideoURL(address *url.URL) bool {
 	configured, err := url.Parse(d.providerBaseURL(sourceHuangguoVideo))
-	return address != nil && (strings.EqualFold(address.Hostname(), "huangguo.video") || err == nil && strings.EqualFold(address.Host, configured.Host) || d.huangguoKindForURL(address.String()) == sourceHuangguoVideo)
+	return address != nil && (huangguoVideoHost(address.Hostname()) || err == nil && strings.EqualFold(address.Host, configured.Host) || d.huangguoKindForURL(address.String()) == sourceHuangguoVideo)
 }
 
 // previewSession 返回预览会话。
@@ -117,14 +117,14 @@ func (d *Downloader) fetchHuangguoPreviewToken(ctx context.Context, origin, refe
 		ExpiresIn int64  `json:"expires_in"`
 	}
 	if json.Unmarshal(body, &result) != nil || !result.OK || result.Token == "" || !validLegacyToken(result.Token) {
-		return "", time.Time{}, errors.New("黄果视频未返回有效播放凭证，请稍后重试")
+		return "", time.Time{}, errors.New("黄果剧场未返回有效播放凭证，请稍后重试")
 	}
 	expiry := time.Now().Add(time.Duration(max(30, min(result.ExpiresIn, 1800))) * time.Second)
 	if result.ExpiresAt > 0 {
 		expiry = time.Unix(result.ExpiresAt, 0)
 	}
 	if !expiry.After(time.Now()) {
-		return "", time.Time{}, errors.New("黄果视频播放凭证已过期，请检查设备时间")
+		return "", time.Time{}, errors.New("黄果剧场播放凭证已过期，请检查设备时间")
 	}
 	return result.Token, expiry, nil
 }

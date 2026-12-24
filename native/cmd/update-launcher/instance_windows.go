@@ -168,6 +168,39 @@ func terminateProductProcesses(processes []productProcess) int {
 	return terminated
 }
 
+func stopInstallProcesses(root string, clientPID, supervisorPID int) error {
+	for _, pid := range []int{clientPID, supervisorPID} {
+		if err := waitForProcessExit(pid, 10*time.Second); err != nil {
+			appendUpdateLog(root, "process_wait", version, fmt.Sprintf("旧进程 %d 未按时退出：%v", pid, err))
+		}
+	}
+	processes, err := productProcesses(root, true)
+	if err != nil {
+		return fmt.Errorf("无法检查旧版残留进程：%w", err)
+	}
+	remaining := make([]productProcess, 0, len(processes))
+	for _, process := range processes {
+		if processInsideRoot(root, process.path) {
+			remaining = append(remaining, process)
+		}
+	}
+	if len(remaining) > 0 {
+		appendUpdateLog(root, "process_close", version, fmt.Sprintf("关闭 %d 个本目录同款软件的残留进程", len(remaining)))
+		terminateProductProcesses(remaining)
+	}
+	for _, process := range remaining {
+		if err = waitForProcessExit(int(process.pid), 15*time.Second); err != nil {
+			return fmt.Errorf("旧版进程 %d 未能退出：%w", process.pid, err)
+		}
+	}
+	for _, pid := range []int{clientPID, supervisorPID} {
+		if err = waitForProcessExit(pid, 2*time.Second); err != nil {
+			return fmt.Errorf("旧版进程 %d 仍在运行：%w", pid, err)
+		}
+	}
+	return nil
+}
+
 func guardLegacyInstances(root string, stop <-chan struct{}, notice func(string)) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()

@@ -17,7 +17,11 @@ PUBLICATIONS = (
     'https://huangguoai.pages.dev',
     'https://huang-guo.pages.dev',
     'https://huangguoai.ai',
+    'https://huangguo-publish.com',
 )
+PUBLICATION_KINDS = {
+    'https://huangguo-publish.com': 'huangguo-video',
+}
 PERMANENT_ADDRESSES = (
     'https://huangguoai.com',
 )
@@ -174,7 +178,8 @@ def collect_publications(fetcher, publications, date, checked_at):
     results = []
     known = set()
     for publication in publications:
-        result = {'publication': publication, 'added': 0, 'date': date, 'state': 'failed'}
+        kind = PUBLICATION_KINDS.get(publication, 'huangguoai')
+        result = {'publication': publication, 'kind': kind, 'added': 0, 'date': date, 'state': 'failed'}
         origins = []
         errors = []
         try:
@@ -210,7 +215,7 @@ def collect_publications(fetcher, publications, date, checked_at):
                 if origin in known:
                     continue
                 known.add(origin)
-                records.append({'origin': origin, 'addedOn': date, 'addedFrom': publication})
+                records.append({'origin': origin, 'kind': kind, 'addedOn': date, 'addedFrom': publication})
                 result['added'] += 1
         result['candidates'] = len(origins)
         result['checkedAt'] = checked_at
@@ -224,11 +229,11 @@ def mirror_seed_source(records, publications):
         origin = record['origin']
         mirrors.append({
             'origin': origin,
-            'kind': 'huangguoai',
+            'kind': record.get('kind', 'huangguoai'),
             'addedOn': record['addedOn'],
             'addedFrom': record['addedFrom'],
             'state': 'pending',
-            'message': '打包时从三发布页刷新；作为目录备用地址，使用前仍核对页面结构；未声明海报、选集或播放通过',
+            'message': '打包时从发布页刷新；作为目录备用地址，使用前仍核对页面结构；未声明海报、选集或播放通过',
             'checkedAt': '0001-01-01T00:00:00Z',
             'retryAt': '0001-01-01T00:00:00Z',
             'effectiveOrigin': origin,
@@ -251,7 +256,7 @@ def mirror_seed_source(records, publications):
         statuses.append({
             'url': publication['publication'],
             'state': publication['state'],
-            'message': f"打包时读取{publication['candidates']}个最新地址，按三发布页顺序去重后新增{publication['added']}个；未执行远程脚本",
+            'message': f"打包时读取{publication['candidates']}个最新地址，按发布页顺序去重后新增{publication['added']}个；未执行远程脚本",
             'checkedAt': publication['checkedAt'],
             'added': publication['added'],
         })
@@ -314,7 +319,7 @@ def refresh(path, fetcher=fetch_text, publications=DISCOVERY_ADDRESSES, date=Non
         'candidatesNotAutomaticallyEnabledForMedia': True,
         'catalogFallbackEnabled': True,
     }
-    if len(publications) != 3 or any(item['state'] != 'ok' for item in publication_results) or not records:
+    if not publications or any(item['state'] != 'ok' for item in publication_results) or not records:
         raise PublicationRefreshError(result)
     candidate_body = (json.dumps(records, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     updates = {path: candidate_body}

@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"duanjuapp/native/licensing"
 	"duanjuapp/native/secureupdate"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,15 +21,16 @@ type updateQuery struct {
 	Ticket  string `json:"ticket"`
 }
 type updateResult struct {
-	NoRelease bool   `json:"noRelease,omitempty"`
-	Available bool   `json:"available"`
-	Current   string `json:"current"`
-	Version   string `json:"version"`
-	Notes     string `json:"notes"`
-	PageURL   string `json:"pageUrl"`
-	AssetURL  string `json:"assetUrl"`
-	Ticket    string `json:"ticket"`
-	Error     string `json:"error,omitempty"`
+	NoRelease  bool   `json:"noRelease,omitempty"`
+	Available  bool   `json:"available"`
+	Current    string `json:"current"`
+	Version    string `json:"version"`
+	Notes      string `json:"notes"`
+	PageURL    string `json:"pageUrl"`
+	AssetURL   string `json:"assetUrl"`
+	LocalReady bool   `json:"localReady,omitempty"`
+	Ticket     string `json:"ticket"`
+	Error      string `json:"error,omitempty"`
 }
 
 var updates struct {
@@ -70,25 +69,7 @@ func nativeProgramRoot() string {
 // updateClient 取得update请求使用的客户端。
 func (engine *nativeEngine) updateClient() *http.Client {
 	engine.updateClientOnce.Do(func() {
-		t := licensing.SystemTransport()
-		t.ResponseHeaderTimeout = 15 * time.Second
-		if engine.downloader != nil && engine.downloader.proxyRouter != nil {
-			sys := t.Proxy
-			router := engine.downloader.proxyRouter
-			t.Proxy = func(r *http.Request) (*url.URL, error) {
-				router.mu.RLock()
-				mode, configured := router.mode, router.manual
-				router.mu.RUnlock()
-				switch mode {
-				case "direct":
-					return nil, nil
-				case "manual":
-					return configured, nil
-				}
-				return sys(r)
-			}
-		}
-		engine.publicUpdateClient = secureupdate.NewPublicClient(t)
+		engine.publicUpdateClient = secureupdate.NewPublicClient(newUpdateRouteTransport(engine.downloader))
 	})
 	return engine.publicUpdateClient
 }
@@ -111,7 +92,7 @@ func (engine *nativeEngine) updateCheck(ctx context.Context, raw string) (update
 		out.Error = e.Error()
 		return out, nil
 	}
-	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	c, cancel := context.WithTimeout(ctx, 55*time.Second)
 	defer cancel()
 	o, e := secureupdate.Discover(c, engine.updateClient(), i.Edition, i.ID, i.Key, buildAppVersion)
 	if errors.Is(e, secureupdate.ErrNoPublishedRelease) {
@@ -119,8 +100,23 @@ func (engine *nativeEngine) updateCheck(ctx context.Context, raw string) (update
 		return out, nil
 	}
 	if e != nil {
-		out.Error = e.Error()
-		return out, nil
+		if !secureupdate.IsPublicConnectionError(e) {
+			out.Error = e.Error()
+			engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.check", Level: "warning", Message: out.Error})
+			return out, nil
+		}
+		local, localErr := i.LatestStaged(buildAppVersion)
+		if localErr != nil {
+			engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.staged_check", Level: "warning", Message: localErr.Error()})
+		}
+		if local == nil {
+			out.Error = e.Error()
+			engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.check", Level: "warning", Message: out.Error})
+			return out, nil
+		}
+		o = local
+		out.LocalReady = true
+		out.Notes = "GitHub 检查暂时失败，但本机已有经过签名和文件校验的更新包，可直接安装。"
 	}
 	if o == nil {
 		return out, nil
@@ -136,7 +132,9 @@ func (engine *nativeEngine) updateCheck(ctx context.Context, raw string) (update
 	updates.Unlock()
 	out.Available = true
 	out.Version = o.Release.Version
-	out.Notes = o.Notes
+	if !out.LocalReady {
+		out.Notes = o.Notes
+	}
 	out.PageURL = o.Page
 	out.AssetURL = o.URL
 	out.Ticket = o.Release.SHA256
@@ -199,7 +197,12 @@ func (engine *nativeEngine) updateDownload(raw string) (map[string]any, error) {
 
 // runUpdateDownload 执行Update下载。
 func (engine *nativeEngine) runUpdateDownload(q updateQuery) {
-	fail := func(e error) { updates.Lock(); updates.state, updates.message = "error", e.Error(); updates.Unlock() }
+	fail := func(e error) {
+		updates.Lock()
+		updates.state, updates.message = "error", e.Error()
+		updates.Unlock()
+		engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.download", Level: "warning", Message: e.Error()})
+	}
 	updates.Lock()
 	o := updates.offer
 	updates.Unlock()
@@ -210,6 +213,17 @@ func (engine *nativeEngine) runUpdateDownload(q updateQuery) {
 	i, e := secureupdate.Runtime(buildLicenseDistributionKey, updateEdition())
 	if e != nil {
 		fail(e)
+		return
+	}
+	if o.URL == "" {
+		if _, _, e = i.Slot(q.Ticket); e != nil {
+			fail(e)
+			return
+		}
+		updates.Lock()
+		updates.state, updates.slot = "ready", q.Ticket
+		updates.Unlock()
+		engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.local_ready", Level: "info", Message: "本地签名更新包已复核，准备原位覆盖"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -230,6 +244,7 @@ func (engine *nativeEngine) runUpdateDownload(q updateQuery) {
 	updates.Lock()
 	updates.state, updates.slot = "ready", slot
 	updates.Unlock()
+	engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.ready", Level: "info", Message: "更新包下载和签名校验完成"})
 }
 
 // updateStatusValue 更新状态值。
@@ -265,6 +280,7 @@ func (engine *nativeEngine) updateApply() (map[string]any, error) {
 		return nil, e
 	}
 	updates.state = "applying"
+	engine.downloader.recordDiagnostic(diagnosticEvent{Event: "update.handoff", Level: "info", Message: "客户端已请求退出并由独立更新助手原位覆盖"})
 	return map[string]any{"restart": true}, nil
 }
 

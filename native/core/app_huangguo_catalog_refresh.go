@@ -343,12 +343,13 @@ func (d *Downloader) loadHuangguoCatalogOrigins(ctx context.Context) (*huangguoC
 	ctx = context.WithValue(ctx, providerTextNoCacheKey{}, true)
 	previous, _, _ := d.huangguoMirrorStore().snapshot()
 	publicationContext, cancel := context.WithTimeout(ctx, 45*time.Second)
-	_, published, publicationError := d.discoverHuangguoCatalogCandidates(publicationContext, true)
+	_, published, publicationError := d.discoverHuangguoCatalogCandidatesForSource(publicationContext, sourceHuangguoAI, true)
 	cancel()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	var permanentLinks []string
+	var permanentFailures []error
 	validPages := map[string]*html.Node{}
 	var validPermanent []string
 	for _, permanent := range huangguoAIPermanentURLs {
@@ -377,6 +378,7 @@ func (d *Downloader) loadHuangguoCatalogOrigins(ctx context.Context) (*huangguoC
 			status.State, status.Message = "ok", "永久入口已读取，目录类型另行核对；不代表实播验证通过"
 		} else {
 			status.Message = publicError(err).Error()
+			permanentFailures = append(permanentFailures, fmt.Errorf("%s: %w", permanent, err))
 		}
 		r := d.huangguoMirrorStore()
 		r.mu.Lock()
@@ -396,10 +398,6 @@ func (d *Downloader) loadHuangguoCatalogOrigins(ctx context.Context) (*huangguoC
 		r.mu.Unlock()
 		if saveErr != nil {
 			return nil, saveErr
-		}
-		var failure *huangguoFetchError
-		if errors.As(err, &failure) && failure.blocked {
-			return nil, err
 		}
 	}
 	roots := append([]string{}, published...)
@@ -421,6 +419,7 @@ func (d *Downloader) loadHuangguoCatalogOrigins(ctx context.Context) (*huangguoC
 	if publicationError != nil {
 		session.failures = append(session.failures, publicationError)
 	}
+	session.failures = append(session.failures, permanentFailures...)
 	return session, nil
 }
 

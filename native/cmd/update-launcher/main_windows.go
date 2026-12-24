@@ -72,21 +72,7 @@ func verifyInstalledRoot(root string) error {
 	return nil
 }
 
-func startInstalledRoot(root string) error {
-	command := exec.Command(filepath.Join(root, edition+".exe"))
-	command.Dir = root
-	command.Env = cleanUpdateEnvironment()
-	command.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
-		HideWindow:    true,
-	}
-	if err := command.Start(); err != nil {
-		return err
-	}
-	return command.Process.Release()
-}
-
-func runSilentStagedInstall(root string) (int, error) {
+func runSilentStagedInstall(root string) (code int, result error) {
 	i, err := secureupdate.Runtime(publicKey, edition)
 	if err != nil {
 		return 1, err
@@ -94,6 +80,12 @@ func runSilentStagedInstall(root string) (int, error) {
 	if i.ID != distributionID || os.Getenv("GUO_UPDATE_PARENT_PID") != strconv.Itoa(os.Getppid()) {
 		return 1, errors.New("静默更新启动上下文不符")
 	}
+	appendUpdateLog(i.Root, "trial_start", version, "新版已进入试启动，等待更新监督进程确认")
+	defer func() {
+		if result != nil {
+			appendUpdateLog(i.Root, "trial_failed", version, result.Error())
+		}
+	}()
 	executable, err := os.Executable()
 	if err != nil {
 		return 1, err
@@ -106,6 +98,7 @@ func runSilentStagedInstall(root string) (int, error) {
 	if err = i.Ack(session); err != nil {
 		return 1, err
 	}
+	appendUpdateLog(i.Root, "trial_ack", version, "新版已确认签名版本和会话")
 	if err = i.WaitActive(slot, 15*time.Second); err != nil {
 		return 1, err
 	}
@@ -113,10 +106,11 @@ func runSilentStagedInstall(root string) (int, error) {
 		_ = i.Commit(secureupdate.Selection{})
 		return 1, err
 	}
+	appendUpdateLog(i.Root, "installer_started", version, "独立安装助手已启动，准备等待旧进程退出")
 	return 0, nil
 }
 
-func applyStagedUpdate(slot string) error {
+func applyStagedUpdate(slot string) (result error) {
 	if os.Getenv("GUO_UPDATE_TRIAL") != "1" || !secureupdate.ValidDigest(slot) {
 		return errors.New("原位更新上下文无效")
 	}
@@ -140,21 +134,29 @@ func applyStagedUpdate(slot string) error {
 	if err != nil || current != slot || install.Selection().Active != slot {
 		return errors.New("试启动确认与待覆盖版本不一致")
 	}
-	if err = waitForProcessExit(clientPID, 60*time.Second); err != nil {
-		return err
-	}
-	if err = waitForProcessExit(supervisorPID, 60*time.Second); err != nil {
-		return err
-	}
-	_, err = install.ApplyStaged(slot, verifyInstalledRoot)
+	appendUpdateLog(install.Root, "start", version, "已验证待覆盖版本，等待旧进程退出")
+	defer func() {
+		if result != nil {
+			appendUpdateLog(install.Root, "failed", version, result.Error())
+		} else {
+			appendUpdateLog(install.Root, "completed", version, "原目录已校验，所有同款更新进程退出后请手动打开新版")
+		}
+	}()
+	err = withInstallProgress(func() error {
+		if stopErr := stopInstallProcesses(install.Root, clientPID, supervisorPID); stopErr != nil {
+			return stopErr
+		}
+		_, installErr := install.ApplyStaged(slot, verifyInstalledRoot)
+		if installErr == nil {
+			appendUpdateLog(install.Root, "installed", version, "签名运行文件已覆盖并通过原目录校验；请手动打开原目录软件")
+		}
+		return installErr
+	})
 	if err != nil {
 		_ = install.Commit(secureupdate.Selection{})
-		if restartErr := startInstalledRoot(install.Root); restartErr != nil {
-			return fmt.Errorf("%v；旧版重新启动失败：%w", err, restartErr)
-		}
 		return err
 	}
-	return startInstalledRoot(install.Root)
+	return nil
 }
 
 // runWindow 从指定版本目录启动客户端窗口，并返回其退出状态。
@@ -308,6 +310,21 @@ func checkReleaseChannel() error {
 
 // main 启动 Windows 更新启动器，并处理启动失败提示。
 func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "--install-local-update" {
+		if len(os.Args) != 3 && len(os.Args) != 5 {
+			tell("本地更新用法：新包中的软件 EXE --install-local-update 原软件目录 [签名更新清单 更新ZIP]")
+			os.Exit(2)
+		}
+		descriptor, archive := "", ""
+		if len(os.Args) == 5 {
+			descriptor, archive = os.Args[3], os.Args[4]
+		}
+		if err := installLocalUpdate(os.Args[2], descriptor, archive); err != nil {
+			tell("本地更新未完成，旧版和已下载剧集已保留：" + err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--apply-staged-update" {
 		if err := applyStagedUpdate(os.Args[2]); err != nil {
 			tell("更新未能覆盖到原安装目录，旧版文件和用户下载已保留：" + err.Error())
@@ -325,6 +342,11 @@ func main() {
 	check := len(os.Args) == 2 && os.Args[1] == "--verify-window-host"
 	code, err := launch(check)
 	if err != nil {
+		if os.Getenv("GUO_UPDATE_TRIAL") == "1" {
+			if install, runtimeErr := secureupdate.Runtime(publicKey, edition); runtimeErr == nil {
+				appendUpdateLog(install.Root, "trial_launch_failed", version, err.Error())
+			}
+		}
 		if check {
 			fmt.Fprintln(os.Stderr, err)
 		} else {

@@ -195,6 +195,35 @@ func TestPublisherDiscoveryDownload(t *testing.T) {
 	}
 }
 
+func TestLatestStagedReusesOnlyVerifiedNewerPackage(t *testing.T) {
+	for _, edition := range []string{"hongguoshang", "zhenguoshang"} {
+		t.Run(edition, func(t *testing.T) {
+			fixture := newFixture(t, edition, nil)
+			if offer, err := fixture.i.LatestStaged(fixture.i.Base); err != nil || offer != nil {
+				t.Fatal(offer, err)
+			}
+			release, metadata, _ := fixture.offer(t, nil)
+			slot, err := fixture.i.Stage(filepath.Join(fixture.releaseDir, release.Archive), metadata, fixture.i.Base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offer, err := fixture.i.LatestStaged(fixture.i.Base)
+			if err != nil || offer == nil || offer.Release.Version != release.Version || offer.Release.SHA256 != slot || offer.URL != "" || !bytes.Equal(offer.Envelope, metadata) {
+				t.Fatal(offer, err)
+			}
+			if offer, err = fixture.i.LatestStaged(release.Version); err != nil || offer != nil {
+				t.Fatal(offer, err)
+			}
+			if err = os.WriteFile(filepath.Join(fixture.i.Cache, "slot-"+slot, "bundle", edition+".exe"), []byte("tampered"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if offer, err = fixture.i.LatestStaged(fixture.i.Base); err != nil || offer != nil {
+				t.Fatal(offer, err)
+			}
+		})
+	}
+}
+
 // TestSignatureAndIdentity 验证「Signature And Identity」回归场景。
 func TestSignatureAndIdentity(t *testing.T) {
 	f := newFixture(t, "hongguoshang", nil)
@@ -286,7 +315,7 @@ func (f *fakeChild) Stop() { f.done <- 9 }
 
 // TestTrialFallback 验证「Trial Fallback」回归场景。
 func TestTrialFallback(t *testing.T) {
-	for _, failure := range []string{"cannot-start", "early-exit", "no-ack", "good"} {
+	for _, failure := range []string{"cannot-start", "early-exit", "no-ack", "ack-and-crash", "ack-and-exit", "good"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newFixture(t, "hongguoshang", nil)
 			r, meta, _ := f.offer(t, nil)
@@ -313,6 +342,12 @@ func TestTrialFallback(t *testing.T) {
 						return nil, errors.New("test failure")
 					case "early-exit":
 						p.done <- 2
+					case "ack-and-crash":
+						f.i.Ack(token)
+						p.done <- 2
+					case "ack-and-exit":
+						f.i.Ack(token)
+						p.done <- 0
 					case "good":
 						f.i.Ack(token)
 						go func() {
@@ -337,7 +372,7 @@ func TestTrialFallback(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if failure == "good" {
+			if failure == "good" || failure == "ack-and-exit" {
 				if runs != 2 || f.i.Selection().Active != slot {
 					t.Fatal("not committed")
 				}

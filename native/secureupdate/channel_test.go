@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,16 @@ func TestReleaseLinksAreScoped(t *testing.T) {
 		if _, ok := linkedRelease(x.addr, false); ok != x.ok {
 			t.Fatal(x.addr, ok)
 		}
+	}
+}
+
+func TestOnlyConnectionFailureCanReuseSignedStagedUpdate(t *testing.T) {
+	connection := fmt.Errorf("读取 GitHub 发布页：%w", publicError(&url.Error{Op: "Get", URL: ReleasesURL, Err: errors.New("connection refused")}))
+	if !IsPublicConnectionError(connection) {
+		t.Fatal(connection)
+	}
+	if IsPublicConnectionError(updateHTTPStatus(403)) || IsPublicConnectionError(errors.New("签名无效")) {
+		t.Fatal("HTTP or signature errors must not select cached packages")
 	}
 }
 

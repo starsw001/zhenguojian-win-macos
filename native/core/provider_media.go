@@ -83,7 +83,7 @@ func providerSourceForURL(raw string) string {
 	switch {
 	case host == "huangguoai.com" || strings.HasSuffix(host, ".ediayikma.cc") || strings.HasSuffix(host, ".agdkczeyx.cc"):
 		return sourceHuangguoAI
-	case host == "huangguo.video":
+	case huangguoVideoHost(host):
 		return sourceHuangguoVideo
 	case isHuangdouHost(host):
 		return sourceHuangdou

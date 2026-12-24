@@ -19,6 +19,7 @@ class UpdateInfo {
     required this.assetUrl,
     this.error,
     this.noRelease = false,
+    this.localReady = false,
     this.ticket = '',
   });
 
@@ -30,11 +31,13 @@ class UpdateInfo {
   final String assetUrl;
   final String? error;
   final bool noRelease;
+  final bool localReady;
   final String ticket;
 
   static UpdateInfo fromJson(Map<String, dynamic> json) => UpdateInfo(
     available: json['available'] == true,
     noRelease: json['noRelease'] == true,
+    localReady: json['localReady'] == true,
     current: '${json['current'] ?? appVersion}',
     version: '${json['version'] ?? ''}',
     notes: '${json['notes'] ?? ''}',
@@ -107,6 +110,8 @@ Future<void> showUpdateDialog(
         title: Text(
           info.error != null
               ? '更新检查未完成'
+              : info.localReady
+              ? '本地更新包已就绪 ${info.version}'
               : info.noRelease
               ? '暂无正式发布'
               : info.available
@@ -159,10 +164,11 @@ Future<void> showUpdateDialog(
                 onPressed: () => Navigator.pop(context, 'github'),
                 child: const Text('去 GitHub 下载'),
               ),
-            if (Platform.isWindows && info.assetUrl.isNotEmpty)
+            if (Platform.isWindows &&
+                (info.assetUrl.isNotEmpty || info.localReady))
               FilledButton(
                 onPressed: () => Navigator.pop(context, 'update'),
-                child: const Text('立即更新'),
+                child: Text(info.localReady ? '安装已下载更新' : '立即更新'),
               ),
           ] else
             FilledButton(
@@ -208,7 +214,9 @@ Future<void> _runDownload(
 ) async {
   final navigator = Navigator.of(context, rootNavigator: true);
   final progress = ValueNotifier<double?>(null);
-  final statusText = ValueNotifier<String>('正在下载 ${info.version}…');
+  final statusText = ValueNotifier<String>(
+    info.localReady ? '正在复核本地更新包…' : '正在下载 ${info.version}…',
+  );
   unawaited(
     showDialog<void>(
       context: context,
@@ -285,7 +293,8 @@ Future<void> _runDownload(
       builder: (context) => AlertDialog(
         title: const Text('更新包已准备好'),
         content: const Text(
-          '点击“开始更新”后，软件会先完整退出，再把新版覆盖到原安装目录并重新打开。'
+          '点击“开始更新”后，会显示 8 秒安装准备进度；旧版随后完整退出，安装助手再把新版覆盖到原安装目录。'
+          '安装完成后，请从原目录手动打开软件。'
           '已下载剧集、设置、日志和其他用户文件都会保留。',
         ),
         actions: [
@@ -304,7 +313,8 @@ Future<void> _runDownload(
     if (UpdateActivity.playing || await repository.updateBusy()) {
       throw AppFailure('播放或下载中，暂不更新。');
     }
-    final applied = await repository.applyUpdate();
+    if (!context.mounted) throw AppFailure('更新窗口已关闭，安装尚未开始。');
+    final applied = await applyUpdateWithCountdown(context, repository);
     if (applied['restart'] != true) throw AppFailure('版本切换未就绪，继续使用原版。');
     exit(74);
   } catch (error) {
@@ -324,6 +334,171 @@ Future<void> _runDownload(
         ),
       );
     }
+  }
+}
+
+Future<Map<String, dynamic>> applyUpdateWithCountdown(
+  BuildContext context,
+  AppRepository repository, {
+  Duration tick = const Duration(seconds: 1),
+}) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final remaining = ValueNotifier<int>(8);
+  final dialog = showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) {
+      final colors = Theme.of(context).colorScheme;
+      return PopScope(
+        canPop: false,
+        child: Dialog(
+          backgroundColor: colors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: ValueListenableBuilder<int>(
+                valueListenable: remaining,
+                builder: (context, seconds, _) => Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFF765F),
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: const Icon(
+                            Icons.play_arrow,
+                            color: Colors.white,
+                            size: 30,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '准备安装新版',
+                                style: Theme.of(context).textTheme.titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '$appName · 签名已验证 · 安装到原文件夹',
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 26),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            seconds > 0 ? '即将关闭旧版' : '正在移交安装助手',
+                            style: TextStyle(
+                              color: colors.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          seconds > 0 ? '$seconds 秒' : '请稍候',
+                          style: TextStyle(
+                            color: colors.primary,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: (8 - seconds) / 8,
+                        minHeight: 8,
+                        color: colors.primary,
+                        backgroundColor: colors.primaryContainer,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      seconds > 0
+                          ? '$seconds 秒后关闭旧版并开始覆盖，安装期间请勿重复启动。'
+                          : '正在移交安装助手。完成后请从原目录手动打开软件。',
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 16,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '已下载剧集、设置和日志都会保留',
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  try {
+    for (var seconds = 7; seconds >= 0; seconds--) {
+      await Future<void>.delayed(tick);
+      if (!context.mounted) throw AppFailure('更新窗口已关闭，安装尚未开始。');
+      remaining.value = seconds;
+    }
+    return await repository.applyUpdate();
+  } finally {
+    if (navigator.mounted) navigator.pop();
+    await dialog;
+    remaining.dispose();
   }
 }
 

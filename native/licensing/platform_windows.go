@@ -25,19 +25,27 @@ func machineHash() (string, error) {
 	}
 	firmware := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetSystemFirmwareTable")
 	size, _, _ := firmware.Call(0x52534d42, 0, 0, 0)
-	if size < 8 || size > 1<<20 {
-		return "", errors.New("无法读取本机硬件授权标识，请联系管理员")
+	var table []byte
+	if size >= 8 && size <= 1<<20 {
+		buffer := make([]byte, size)
+		written, _, _ := firmware.Call(0x52534d42, 0, uintptr(unsafe.Pointer(&buffer[0])), size)
+		if written == size {
+			table = buffer
+		}
 	}
-	buffer := make([]byte, size)
-	written, _, _ := firmware.Call(0x52534d42, 0, uintptr(unsafe.Pointer(&buffer[0])), size)
-	if written != size {
-		return "", errors.New("本机硬件授权标识读取不完整")
+	return machineDigest(value, table)
+}
+
+func machineDigest(machineGUID string, firmware []byte) (string, error) {
+	machineGUID = strings.ToLower(strings.TrimSpace(machineGUID))
+	if machineGUID == "" {
+		return "", errors.New("本机授权标识无效")
 	}
-	uuid, err := smbiosUUID(buffer)
-	if err != nil {
-		return "", err
+	hardware := "machine-guid-only"
+	if uuid, err := smbiosUUID(firmware); err == nil {
+		hardware = hex.EncodeToString(uuid)
 	}
-	digest := sha256.Sum256([]byte("guoapp-license-v1\x00" + strings.ToLower(strings.TrimSpace(value)) + "\x00" + hex.EncodeToString(uuid)))
+	digest := sha256.Sum256([]byte("guoapp-license-v1\x00" + machineGUID + "\x00" + hardware))
 	return hex.EncodeToString(digest[:]), nil
 }
 

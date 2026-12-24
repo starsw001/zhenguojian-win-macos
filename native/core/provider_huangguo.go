@@ -52,21 +52,24 @@ var (
 		"https://hgai8.com",
 		"https://hgai14.com/",
 	}
-	// 2026-10-23：失效时读取这三个发布页；只解析地址数据，不运行远程脚本或下载其推荐软件。
+	// 2026-12-23：失效时读取各自发布页；只解析地址数据，不运行远程脚本或下载其推荐软件。
 	huangguoPublicationURLs = []string{
 		"https://huangguoai.pages.dev",
 		"https://huang-guo.pages.dev",
 		"https://huangguoai.ai",
+		"https://huangguo-publish.com",
 	}
 	huangguoAIPermanentURLs = []string{
 		"https://huangguoai.com",
 	}
 
-	// 黄果 AI 主地址，用于拼接 /detail/、/video/ 等页面路径；不要混填黄果视频站。
+	// 黄果 AI 主地址，用于拼接 /detail/、/video/ 等页面路径；不要混填黄果剧场站。
 	huangguoAIBaseURL = "https://huangguoai.com"
 
-	// 黄果视频站主地址，使用 /series/、/video/ 页面结构，与黄果 AI 分开维护。
-	huangguoVideoBaseURL = "https://huangguo.video"
+	// 黄果剧场站主地址，使用 /series/、/video/ 页面结构，与黄果 AI 分开维护。
+	huangguoVideoBaseURL        = "https://huangguo.video"
+	huangguoVideoFallbackURLs   = []string{"https://huangguoai.world"}
+	huangguoVideoPublicationURL = "https://huangguo-publish.com"
 
 	huangguoAISlugs     = []string{"recommend", "newest", "ai-duanju", "ai-manju", "ai-huanlian", "ai-mogai", "ranks/hot"}
 	huangguoAITypeNames = map[string]string{"recommend": "精选推荐", "newest": "最近上新", "ai-duanju": "AI成人短剧", "ai-manju": "AI成人漫剧", "ai-huanlian": "AI换脸", "ai-mogai": "AI魔改", "ranks/hot": "排行榜"}
@@ -141,7 +144,7 @@ func canonicalProviderSource(source string) string {
 	switch key {
 	case "huangguo", "huangguoai", "huangguoai.com":
 		return sourceHuangguoAI
-	case "huangguo-video", "huangguo.video":
+	case "huangguo-video", "huangguo.video", "huangguoai.world":
 		return sourceHuangguoVideo
 	case "huangdou":
 		return sourceHuangdou
@@ -169,6 +172,19 @@ func canonicalProviderSource(source string) string {
 		return canonical
 	}
 	return strings.TrimSpace(source)
+}
+
+func huangguoVideoHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "huangguo.video" {
+		return true
+	}
+	for _, raw := range huangguoVideoFallbackURLs {
+		if parsed, err := url.Parse(raw); err == nil && strings.EqualFold(host, parsed.Hostname()) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeDramaMetadata 合并作品元数据。
@@ -363,13 +379,13 @@ func (d *Downloader) fetchHuangguoAIDetail(ctx context.Context, sourceID string)
 	return drama, uniqueChapters(chapters), nil
 }
 
-// fetchHuangguoVideoChapters 获取黄果视频分集列表。
+// fetchHuangguoVideoChapters 获取黄果剧场分集列表。
 func (d *Downloader) fetchHuangguoVideoChapters(ctx context.Context, sourceID string) (string, []Chapter, error) {
 	drama, chapters, err := d.fetchHuangguoVideoDetail(ctx, sourceID)
 	return drama.DisplayTitle(), chapters, err
 }
 
-// fetchHuangguoVideoDetail 获取黄果视频详情。
+// fetchHuangguoVideoDetail 获取黄果剧场详情。
 func (d *Downloader) fetchHuangguoVideoDetail(ctx context.Context, sourceID string) (Drama, []Chapter, error) {
 	sourceID = strings.Trim(strings.TrimSpace(sourceID), "/")
 	if sourceID == "" {
@@ -790,7 +806,7 @@ func dramaFromAIMap(m map[string]any, pageURL, category string) (Drama, bool) {
 	return bound, err == nil
 }
 
-// parseHuangguoVideoCards 解析黄果视频卡片列表。
+// parseHuangguoVideoCards 解析黄果剧场卡片列表。
 func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 	blocks := reVideoCard.FindAllString(rawHTML, -1)
 	if len(blocks) == 0 {
@@ -819,7 +835,7 @@ func parseHuangguoVideoCards(rawHTML, pageURL string) []Drama {
 			category = "series"
 		}
 		desc := firstNonEmpty(extractClosestAttr(block, 0, len(block), "data-description", "description"), extractDescription(block))
-		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "huangguo.video", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
+		out = append(out, Drama{ID: providerDramaID(sourceHuangguoVideo, sourceID), Source: sourceHuangguoVideo, SourceID: sourceID, Title: title, Name: title, Desc: desc, Intro: desc, Cover: cover, CoverURL: cover, CategoryName: category, ChannelName: "黄果剧场", Remark: firstNonEmpty(extractByClassText(block, "bg-black/55"), extractByClassText(block, "text-gold-dim"))})
 	}
 	return out
 }
@@ -884,7 +900,7 @@ func parseHuangguoAIEpisodes(rawHTML, pageURL, sourceID string) []providerEpisod
 	return episodes
 }
 
-// parseHuangguoVideoEpisodes 解析黄果视频分集列表。
+// parseHuangguoVideoEpisodes 解析黄果剧场分集列表。
 func parseHuangguoVideoEpisodes(rawHTML, pageURL string) []providerEpisode {
 	blocks := reVideoCard.FindAllString(rawHTML, -1)
 	if len(blocks) == 0 {

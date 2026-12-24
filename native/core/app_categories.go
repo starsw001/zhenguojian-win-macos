@@ -232,7 +232,7 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 var categoryAnchorPattern = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
 var categoryTextPattern = regexp.MustCompile(`(?s)<[^>]*>`)
 
-// parseHuangguoVideoCategories 解析黄果视频分类列表。
+// parseHuangguoVideoCategories 解析黄果剧场分类列表。
 func parseHuangguoVideoCategories(body string) []nativeCategory {
 	var categories []nativeCategory
 	seen := map[string]bool{}

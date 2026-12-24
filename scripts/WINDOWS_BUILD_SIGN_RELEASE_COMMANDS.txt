@@ -214,3 +214,36 @@ if ($LASTEXITCODE -ne 0) {
 # 2. 只上传 $TagDirectory 中的两个 ZIP 和两个 update.json。
 # 3. 不上传 distribution-signing.key、production-public.json、universal-distribution.json、app-data、download、logs、视频、构建缓存、调试符号或纯源码恢复包。
 # 4. 发布后保留本地已签名目录和源码恢复包，不要覆盖旧版本。
+
+# ===============================================================================
+# 十、旧客户端无法连接 GitHub 时，用浏览器下载的签名包原位更新
+# ===============================================================================
+
+# 以真果赏 1.1.98+229 升级到 1.1.104+235 为例；新包 ZIP 与同款 update.json
+# 均从同一 GitHub Release 下载，解压 ZIP 后保留其自带的单一顶层文件夹。
+# 先从原客户端托盘主动退出，并确认原目录的真果赏进程已退出。
+# 该命令不下载、不跳过签名、不覆盖 download、app-data、logs 或自建目录。
+
+$OldRoot = "D:\download\zhenguoshang-1.1.98-build229-windows-x64"
+$NewZip = "D:\download\zhenguoshang-1.1.104-build235-windows-x64.zip"
+$NewJson = "D:\download\zhenguoshang-windows-x64.update.json"
+$NewExe = "D:\download\zhenguoshang-1.1.104-build235-windows-x64\zhenguoshang.exe"
+
+foreach ($Required in @($OldRoot, $NewZip, $NewJson, $NewExe)) {
+  if (-not (Test-Path -LiteralPath $Required)) { throw "缺少：$Required" }
+}
+
+$Install = Start-Process -FilePath $NewExe -ArgumentList @(
+  '--install-local-update',
+  ('"' + $OldRoot + '"'),
+  ('"' + $NewJson + '"'),
+  ('"' + $NewZip + '"')
+) -Wait -PassThru -WindowStyle Hidden
+
+if ($Install.ExitCode -ne 0) {
+  throw "原位更新未完成，请保留旧目录并查看 logs\update.log 和错误弹窗"
+}
+
+# 成功后原目录名称可保持 1.1.98，但其 EXE 和已签名运行文件已是新版。
+# 从 $OldRoot 下的 zhenguoshang.exe 重新打开，检查关于页为 1.1.104+235。
+# 红果赏使用自己的 hongguoshang ZIP、update.json、新版 EXE 和原目录，不与真果赏混用。

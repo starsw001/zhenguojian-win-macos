@@ -20,6 +20,7 @@ type huangguoFetchError struct {
 	err         error
 	recoverable bool
 	blocked     bool
+	status      int
 }
 
 // Error 返回当前错误的可显示文本。
@@ -32,6 +33,11 @@ func (e *huangguoFetchError) Unwrap() error { return e.err }
 func recoverableHuangguoError(err error) bool {
 	var failure *huangguoFetchError
 	return errors.As(err, &failure) && failure.recoverable && !failure.blocked
+}
+
+func blockedHuangguoStatus(err error, status int) bool {
+	var failure *huangguoFetchError
+	return errors.As(err, &failure) && failure.blocked && failure.status == status
 }
 
 // fetchHuangguoDirectText 获取黄果Direct文本。
@@ -72,7 +78,7 @@ func (d *Downloader) fetchHuangguoDirectText(ctx context.Context, address, refer
 	if response.StatusCode < 200 || response.StatusCode >= 300 || reason != "" {
 		blocked := reason != "" || response.StatusCode == 401 || response.StatusCode == 402 || response.StatusCode == 403 || response.StatusCode == 429
 		rootGone := (request.URL.Path == "" || request.URL.Path == "/") && (response.StatusCode == 404 || response.StatusCode == 410)
-		return "", "", &huangguoFetchError{err: d.catalogResponseError(request, response, body), blocked: blocked,
+		return "", "", &huangguoFetchError{err: d.catalogResponseError(request, response, body), blocked: blocked, status: response.StatusCode,
 			recoverable: !blocked && (response.StatusCode >= 500 || response.StatusCode == 408 || rootGone)}
 	}
 	effective := address
@@ -90,9 +96,14 @@ func (d *Downloader) fetchHuangguoWithMirrors(ctx context.Context, source, raw, 
 	tried := map[string]bool{}
 	var last error
 	failed := false
+	attemptLimit := 6
+	if source == sourceHuangguoAI {
+		attemptLimit = 12
+	}
 	for round := 0; round < 2; round++ {
-		for _, address := range d.huangguoCandidates(source, raw) {
-			if tried[address] || len(tried) >= 6 {
+		candidates := d.huangguoCandidates(source, raw)
+		for _, address := range candidates {
+			if tried[address] || len(tried) >= attemptLimit {
 				continue
 			}
 			if ctx.Err() != nil {
@@ -117,7 +128,8 @@ func (d *Downloader) fetchHuangguoWithMirrors(ctx context.Context, source, raw, 
 				return body, nil
 			}
 			last = err
-			if !recoverableHuangguoError(err) {
+			eligible := recoverableHuangguoError(err) || source == sourceHuangguoAI && blockedHuangguoStatus(err, http.StatusForbidden) || source == sourceHuangguoVideo && hasUntriedHuangguoVideoFallback(candidates, tried)
+			if !eligible {
 				return "", err
 			}
 			failed = true
@@ -161,14 +173,18 @@ func (d *Downloader) recoverHuangguoMirrors(ctx context.Context, source string) 
 	}
 	r.lastRecovery = time.Now()
 	r.mu.Unlock()
-	if source == sourceHuangguoVideo {
+	if source == sourceHuangguoAI || source == sourceHuangguoVideo {
 		ctx = context.WithValue(ctx, sourceConnectivityOnlyKey{}, true)
 	}
-	_, _ = d.discoverHuangguoMirrors(ctx, false)
+	_, _, _ = d.discoverHuangguoCatalogCandidatesForSource(ctx, source, source == sourceHuangguoAI)
 	entries, _, _ := r.snapshot()
 	checked := 0
+	checkLimit := 2
+	if source == sourceHuangguoAI {
+		checkLimit = 6
+	}
 	seenRoutes := map[string]bool{}
-	for index := len(entries) - 1; index >= 0 && checked < 2; index-- {
+	for index := len(entries) - 1; index >= 0 && checked < checkLimit; index-- {
 		entry := entries[index]
 		if ctx.Err() != nil || entry.Kind == "publication" || usableHuangguoMirror(entry, source) || huangguoSource(entry.Kind) && entry.Kind != source || time.Now().Before(entry.RetryAt) {
 			continue
@@ -209,6 +225,10 @@ func (d *Downloader) discoverHuangguoMirrors(ctx context.Context, force bool) (i
 
 // discoverHuangguoCatalogCandidates 发现黄果目录候选列表。
 func (d *Downloader) discoverHuangguoCatalogCandidates(ctx context.Context, force bool) (int, []string, error) {
+	return d.discoverHuangguoCatalogCandidatesForSource(ctx, "", force)
+}
+
+func (d *Downloader) discoverHuangguoCatalogCandidatesForSource(ctx context.Context, source string, force bool) (int, []string, error) {
 	r := d.huangguoMirrorStore()
 	r.mu.Lock()
 	if r.refreshing || !force && time.Since(r.lastDiscovery) < 15*time.Minute {
@@ -222,6 +242,10 @@ func (d *Downloader) discoverHuangguoCatalogCandidates(ctx context.Context, forc
 	var discovered []string
 	var failures []error
 	for _, publication := range huangguoPublicationURLs {
+		kind := huangguoPublicationSource(publication)
+		if source != "" && kind != source {
+			continue
+		}
 		if ctx.Err() != nil {
 			return added, discovered, ctx.Err()
 		}
@@ -243,7 +267,10 @@ func (d *Downloader) discoverHuangguoCatalogCandidates(ctx context.Context, forc
 		discovered = append(discovered, origins...)
 		for _, origin := range origins {
 			old := len(r.disk.Mirrors)
-			r.appendLocked(origin, time.Now().Format("2006-01-02"), publication)
+			index := r.appendLocked(origin, time.Now().Format("2006-01-02"), publication)
+			if index >= 0 && (r.disk.Mirrors[index].Kind == "" || r.disk.Mirrors[index].Kind == "unknown") {
+				r.disk.Mirrors[index].Kind = kind
+			}
 			if len(r.disk.Mirrors) > old {
 				added++
 				result.Added++

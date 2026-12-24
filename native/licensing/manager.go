@@ -115,7 +115,10 @@ func (m *Manager) open() error {
 		}
 	}
 	m.device, err = m.config.Device()
-	if err != nil || len(m.device) != 64 {
+	if err != nil {
+		return fmt.Errorf("无法取得本机授权摘要：%v", err)
+	}
+	if len(m.device) != 64 {
 		return errors.New("无法取得本机授权摘要")
 	}
 	m.config.Storage = filepath.Join(m.config.Storage, d.DistributionID)

@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"duanjuapp/native/portable"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -202,6 +205,43 @@ type Offer struct {
 	URL, Page, Notes string
 }
 
+func (i Install) LatestStaged(current string) (*Offer, error) {
+	entries, err := os.ReadDir(i.Cache)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var newest *Offer
+	for _, entry := range entries {
+		sha := strings.TrimPrefix(entry.Name(), "slot-")
+		if !entry.IsDir() || sha == entry.Name() || !ValidDigest(sha) {
+			continue
+		}
+		metadata := filepath.Join(i.Cache, entry.Name(), "release.json")
+		if NoLinks(metadata) != nil {
+			continue
+		}
+		body, readErr := small(metadata, 16384)
+		if readErr != nil {
+			continue
+		}
+		release, readErr := ReadRelease(body, i.Key, i.Edition, i.ID)
+		if readErr != nil || release.SHA256 != sha || !Newer(release.Version, current) {
+			continue
+		}
+		if newest != nil && !Newer(release.Version, newest.Release.Version) {
+			continue
+		}
+		if _, _, readErr = i.Slot(sha); readErr != nil {
+			continue
+		}
+		newest = &Offer{Release: release, Envelope: body, Page: ReleasesURL + "/tag/tag" + strings.Split(release.Version, "+")[0]}
+	}
+	return newest, nil
+}
+
 // allowedURL 检查更新请求 URL 是否符合允许的协议和主机约束。
 func allowedURL(u *url.URL) bool {
 	if u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" {
@@ -273,6 +313,15 @@ type updateHTTPStatus int
 // Error 返回当前错误的可显示文本。
 func (s updateHTTPStatus) Error() string { return fmt.Sprintf("更新服务 HTTP %d", int(s)) }
 
+type publicConnectionError string
+
+func (e publicConnectionError) Error() string { return string(e) }
+
+func IsPublicConnectionError(err error) bool {
+	var connection publicConnectionError
+	return errors.As(err, &connection)
+}
+
 // publicError 包装面向调用方的错误，避免直接暴露敏感请求信息。
 func publicError(e error) error {
 	var lim *updateLimit
@@ -285,10 +334,25 @@ func publicError(e error) error {
 	}
 	var u *url.Error
 	if errors.As(e, &u) {
-		if u.Timeout() {
-			return errors.New("连接 GitHub 超时，请检查本机网络或代理")
+		var cert *tls.CertificateVerificationError
+		var unknown x509.UnknownAuthorityError
+		var invalid x509.CertificateInvalidError
+		var hostname x509.HostnameError
+		var dns *net.DNSError
+		var op *net.OpError
+		if errors.As(e, &cert) || errors.As(e, &unknown) || errors.As(e, &invalid) || errors.As(e, &hostname) {
+			return publicConnectionError("GitHub HTTPS 证书校验失败，请检查系统时间、受信任证书或代理")
 		}
-		return errors.New("无法建立受信任的 GitHub 连接，请检查本机网络、证书或代理")
+		if errors.As(e, &op) && op.Op == "proxyconnect" {
+			return publicConnectionError("连接 GitHub 代理失败，请检查系统代理或软件中的手动代理")
+		}
+		if errors.As(e, &dns) {
+			return publicConnectionError("无法解析 GitHub 或代理的域名，请检查 DNS 与代理设置")
+		}
+		if u.Timeout() {
+			return publicConnectionError("连接 GitHub 超时，请检查本机网络或代理")
+		}
+		return publicConnectionError("无法建立受信任的 GitHub 连接，请检查本机网络、证书或代理")
 	}
 	return e
 }

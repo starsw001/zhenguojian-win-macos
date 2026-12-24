@@ -12,7 +12,7 @@ import 'sources_test.dart' show SourceFixtureRepository;
 
 void main() {
   const ids = ['huangguo-video', 'huangguoai', 'cloudfront'];
-  const names = ['黄果视频', '黄果AI', '黄果旧版'];
+  const names = ['黄果剧场', '黄果AI', '黄果旧版'];
 
   test(
     'all 23 source identities remain separate without changing stored IDs',

@@ -179,7 +179,7 @@ class SourceMirror {
   final DateTime? checkedAt;
   String get kindLabel => switch (kind) {
     'huangguoai' => '黄果AI',
-    'huangguo-video' => '黄果视频',
+    'huangguo-video' => '黄果剧场',
     'publication' => '地址发布页 · 不是视频站',
     _ => '类型待确认',
   };

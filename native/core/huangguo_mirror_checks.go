@@ -37,17 +37,9 @@ func (d *Downloader) checkHuangguoMirror(parent context.Context, origin string) 
 	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
-	preservePrevious := false
 	defer func() {
-		if preservePrevious {
-			r.mu.Lock()
-			r.disk.Mirrors[index] = previous
-			r.mu.Unlock()
-			result = previous
-			return
-		}
 		result.CheckedAt = time.Now()
-		if result.State != "ready" && result.State != "connected" {
+		if result.State != "ready" && result.State != "connected" && result.State != "catalog" {
 			result.State = "failed"
 			result.LastError = result.Message
 			result.RetryAt = time.Now().Add(5 * time.Minute)
@@ -94,15 +86,10 @@ func (d *Downloader) checkHuangguoMirror(parent context.Context, origin string) 
 			fail("不是可播放站点", errors.New("这是地址发布或导航页，不提供剧集目录和分集；请提供直接的黄果AI或视频站根地址"))
 			return
 		}
-		fail("无法判断站点类型", errors.New("未得到唯一匹配的黄果AI或黄果视频页面结构"))
+		fail("无法判断站点类型", errors.New("未得到唯一匹配的黄果AI或黄果剧场页面结构"))
 		return
 	}
 	onlyConnection, _ := parent.Value(sourceConnectivityOnlyKey{}).(bool)
-	if onlyConnection && result.Kind != sourceHuangguoVideo {
-		preservePrevious = true
-		result = previous
-		return
-	}
 	cfg := d.cfg
 	cfg.HuangguoAIURL, cfg.HuangguoVideoURL = origin, origin
 	probe := &Downloader{cfg: cfg, client: d.client, proxyRouter: d.proxyRouter, limiter: d.limiter, providerHosts: map[string]string{}, diagnostics: d.diagnostics}
@@ -125,6 +112,11 @@ func (d *Downloader) checkHuangguoMirror(parent context.Context, origin string) 
 		return
 	}
 	result.Browse, result.CatalogCount = true, len(items)
+	if onlyConnection && result.Kind == sourceHuangguoAI {
+		result.State, result.RetryAt = "catalog", time.Time{}
+		result.Message = fmt.Sprintf("首页与目录接通，解析%d部；未请求海报、选集、播放或下载", result.CatalogCount)
+		return
+	}
 	var last error
 	lastStage := "选集失败"
 	for _, drama := range items[:min(3, len(items))] {

@@ -142,8 +142,8 @@ func TestHuangguoDiscoveryAppendsWithoutDeletionAndUsesCooldown(t *testing.T) {
 	}
 }
 
-// TestHuangguoFailoverPreservesPathAndDoesNotRotateOnAccessControls 验证「Huangguo Failover Preserves Path And Does Not Rotate On Access Controls」回归场景。
-func TestHuangguoFailoverPreservesPathAndDoesNotRotateOnAccessControls(t *testing.T) {
+// TestHuangguoFailoverPreservesPathAndRotatesOnlyEligibleFailures 验证「Huangguo Failover Preserves Path And Rotates Only Eligible Failures」回归场景。
+func TestHuangguoFailoverPreservesPathAndRotatesOnlyEligibleFailures(t *testing.T) {
 	for _, status := range []int{503, 401, 402, 403, 429} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var fallbackCalls atomic.Int32
@@ -160,7 +160,7 @@ func TestHuangguoFailoverPreservesPathAndDoesNotRotateOnAccessControls(t *testin
 			d.cfg.HuangguoAIURL = "https://primary.example"
 			setMirrorFixtures(d, mirrorFixtureRecord("https://primary.example", sourceHuangguoAI), mirrorFixtureRecord("https://ready.example", sourceHuangguoAI))
 			body, err := d.fetchHuangguoWithMirrors(context.Background(), sourceHuangguoAI, "https://primary.example/detail/1/?page=2", "")
-			if status == 503 {
+			if status == 503 || status == 403 {
 				if err != nil || body != "fixture" || fallbackCalls.Load() != 1 {
 					t.Fatalf("eligible failure did not switch: %q %v calls=%d", body, err, fallbackCalls.Load())
 				}
@@ -168,6 +168,56 @@ func TestHuangguoFailoverPreservesPathAndDoesNotRotateOnAccessControls(t *testin
 				t.Fatalf("access control rotated mirror: status=%d err=%v calls=%d", status, err, fallbackCalls.Load())
 			}
 		})
+	}
+}
+
+func TestHuangguoTheaterUsesFixedFallbackAfterBlockedMain(t *testing.T) {
+	var fallbackCalls atomic.Int32
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		switch request.URL.Host {
+		case "huangguo.video":
+			return sourceFixtureResponse(request, http.StatusForbidden, "fixture blocked main"), nil
+		case "huangguoai.world":
+			fallbackCalls.Add(1)
+			if request.URL.RequestURI() != "/series/fixture/?page=2" {
+				t.Fatalf("fallback did not preserve path and query: %s", request.URL)
+			}
+			return sourceFixtureResponse(request, http.StatusOK, "fallback fixture"), nil
+		default:
+			t.Fatalf("unexpected host: %s", request.URL)
+			return nil, errors.New("unexpected host")
+		}
+	})
+	setMirrorFixtures(d)
+	candidates := d.huangguoCandidates(sourceHuangguoVideo, "https://huangguo.video/series/fixture/?page=2")
+	if len(candidates) != 2 || candidates[0] != "https://huangguo.video/series/fixture/?page=2" || candidates[1] != "https://huangguoai.world/series/fixture/?page=2" {
+		t.Fatalf("fixed main/fallback order changed: %v", candidates)
+	}
+	body, err := d.fetchHuangguoWithMirrors(context.Background(), sourceHuangguoVideo, candidates[0], "")
+	if err != nil || body != "fallback fixture" || fallbackCalls.Load() != 1 {
+		t.Fatalf("blocked main did not switch to fixed fallback: %q %v calls=%d", body, err, fallbackCalls.Load())
+	}
+	if providerSourceForURL("https://huangguoai.world/videos") != sourceHuangguoVideo || d.providerSourceForURL("https://huangguoai.world/video/fixture") != sourceHuangguoVideo {
+		t.Fatal("fixed fallback was not classified as huangguo theater")
+	}
+}
+
+func TestHuangguoTheaterFallbackAndPublicationAreRegisteredWithoutNetwork(t *testing.T) {
+	d := sourceFixtureDownloader(t, nil)
+	entries, publications, _ := d.huangguoMirrorStore().snapshot()
+	foundFallback, foundPublication := false, false
+	for _, entry := range entries {
+		if entry.Origin == "https://huangguoai.world" {
+			foundFallback = entry.Kind == sourceHuangguoVideo && entry.AddedFrom == huangguoVideoPublicationURL && entry.State == "pending"
+		}
+	}
+	for _, publication := range publications {
+		if publication.URL == huangguoVideoPublicationURL {
+			foundPublication = publication.State == "pending"
+		}
+	}
+	if !foundFallback || !foundPublication {
+		t.Fatalf("fixed theater records missing: fallback=%v publication=%v", foundFallback, foundPublication)
 	}
 }
 
@@ -180,10 +230,12 @@ func TestHuangguoValidationRequiresBrowseSelectionAndActualDecode(t *testing.T) 
 				switch {
 				case request.URL.Path == "/":
 					body = `<div class="hg-drama-card" data-track-id="1"><a href="/detail/1/">Fixture</a></div>`
+				case request.URL.Path == "/ai-duanju/":
+					body = `<div class="hg-card-grid"><div class="hg-drama-card" data-track-id="1"><a href="/detail/1/"><h3 class="hg-drama-card__title">Fixture</h3></a></div></div>`
 				case strings.HasPrefix(request.URL.Path, "/api/videos/category/"):
 					body = `{"items":[{"id":"1","title":"Fixture"}]}`
 				case request.URL.Path == "/detail/1/":
-					body = `<h1>Fixture</h1><a href="/video/1-1/">第1集</a><a href="/video/1-2/">第2集</a>`
+					body = `<h1>Fixture</h1><a href="/video/1/">第1集</a><a href="/video/1/ep-2/">第2集</a>`
 				case strings.HasPrefix(request.URL.Path, "/video/"):
 					body = `<div data-play-src="https://media.example/fixture.mp4"></div>`
 				default:
@@ -237,16 +289,15 @@ func TestHuangguoPublicationRetriesOnlyOneEligibleFailure(t *testing.T) {
 	}
 }
 
-// TestHuangguoFailureDiscoversChecksAndActivatesNewOrigin 验证「Huangguo Failure Discovers Checks And Activates New Origin」回归场景。
-func TestHuangguoFailureDiscoversChecksAndActivatesNewOrigin(t *testing.T) {
+// TestHuangguoAIForbiddenRefreshesPublicationAndActivatesCatalogOrigin 验证「Huangguo AI Forbidden Refreshes Publication And Activates Catalog Origin」回归场景。
+func TestHuangguoAIForbiddenRefreshesPublicationAndActivatesCatalogOrigin(t *testing.T) {
 	oldPublications := huangguoPublicationURLs
 	huangguoPublicationURLs = []string{"https://publication.example"}
 	defer func() { huangguoPublicationURLs = oldPublications }()
-	var decodes atomic.Int32
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		body := ""
 		if request.URL.Host == "primary.example" {
-			return sourceFixtureResponse(request, 503, "unavailable"), nil
+			return sourceFixtureResponse(request, 403, "forbidden"), nil
 		}
 		if request.URL.Host == "publication.example" {
 			return sourceFixtureResponse(request, 200, `<a href="https://new.example/">立即使用</a>`), nil
@@ -257,14 +308,14 @@ func TestHuangguoFailureDiscoversChecksAndActivatesNewOrigin(t *testing.T) {
 		switch {
 		case request.URL.Path == "/":
 			body = `<div class="hg-drama-card" data-track-id="1"><a href="/detail/1/">Fixture</a></div>`
+		case request.URL.Path == "/ai-duanju/":
+			body = `<div class="hg-card-grid"><div class="hg-drama-card" data-track-id="1"><a href="/detail/1/"><h3 class="hg-drama-card__title">Fixture</h3></a></div></div>`
 		case strings.HasPrefix(request.URL.Path, "/api/videos/category/"):
 			body = `{"items":[{"id":"1","title":"Fixture"}]}`
 		case request.URL.Path == "/detail/1/":
-			body = `<h1>Fixture</h1><a href="/video/1-1/">第1集</a>`
-		case request.URL.Path == "/video/1-1/":
-			body = `<div data-play-src="https://media.example/fixture.mp4"></div>`
+			body = `<h1>Fixture</h1>`
 		default:
-			t.Fatalf("unexpected path: %s", request.URL)
+			t.Fatalf("unexpected poster, selection, media or other request: %s", request.URL)
 		}
 		return sourceFixtureResponse(request, 200, body), nil
 	})
@@ -272,16 +323,38 @@ func TestHuangguoFailureDiscoversChecksAndActivatesNewOrigin(t *testing.T) {
 	r := setMirrorFixtures(d, mirrorFixtureRecord("https://primary.example", sourceHuangguoAI))
 	r.lastDiscovery, r.lastRecovery = time.Time{}, time.Time{}
 	d.huangguoDecode = func(context.Context, providerMedia) (huangguoDecodeResult, error) {
-		decodes.Add(1)
-		return huangguoDecodeResult{Width: 1280, Height: 720, PositionMS: 500}, nil
+		t.Fatal("catalog recovery requested media decode")
+		return huangguoDecodeResult{}, errors.New("unexpected media decode")
 	}
 	d.huangguoPoster = func(context.Context, Drama, string) (huangguoPosterResult, error) {
-		return huangguoPosterResult{Width: 300, Height: 400, Bytes: 8000, Message: "fixture decoded poster"}, nil
+		t.Fatal("catalog recovery requested poster")
+		return huangguoPosterResult{}, errors.New("unexpected poster")
 	}
 	body, err := d.fetchProviderText(context.Background(), "https://primary.example/detail/1/", "")
 	entries, _, _ := r.snapshot()
-	if err != nil || !strings.Contains(body, "Fixture") || decodes.Load() != 1 || len(entries) != 2 || entries[0].State != "failed" || !usableHuangguoMirror(entries[1], sourceHuangguoAI) {
-		t.Fatalf("recovery failed: err=%v decodes=%d entries=%+v", err, decodes.Load(), entries)
+	if err != nil || !strings.Contains(body, "Fixture") || len(entries) != 2 || entries[0].State != "failed" || entries[1].Kind != sourceHuangguoAI || entries[1].State != "catalog" || entries[1].Selection || entries[1].Playback || entries[1].Poster || !usableHuangguoMirror(entries[1], sourceHuangguoAI) {
+		t.Fatalf("catalog-only recovery failed: err=%v entries=%+v", err, entries)
+	}
+}
+
+func TestHuangguoAICatalogRecoveryReadsOnlyAIPublications(t *testing.T) {
+	oldPublications := huangguoPublicationURLs
+	huangguoPublicationURLs = []string{"https://ai-publication.example", huangguoVideoPublicationURL}
+	defer func() { huangguoPublicationURLs = oldPublications }()
+	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "huangguo-publish.com" {
+			t.Fatal("huangguo AI recovery requested the theater publication page")
+		}
+		if request.URL.Host != "ai-publication.example" {
+			t.Fatalf("unexpected publication request: %s", request.URL)
+		}
+		return sourceFixtureResponse(request, 200, `<a href="https://new-ai.example/">最新地址</a>`), nil
+	})
+	r := setMirrorFixtures(d)
+	added, discovered, err := d.discoverHuangguoCatalogCandidatesForSource(context.Background(), sourceHuangguoAI, true)
+	entries, _, _ := r.snapshot()
+	if err != nil || added != 1 || len(discovered) != 1 || discovered[0] != "https://new-ai.example" || len(entries) != 1 || entries[0].Kind != sourceHuangguoAI || entries[0].AddedFrom != "https://ai-publication.example" {
+		t.Fatalf("source-specific publication refresh failed: added=%d discovered=%v entries=%+v err=%v", added, discovered, entries, err)
 	}
 }
 
@@ -324,6 +397,9 @@ func TestHuangguoFailedPosterCannotActivateOrStartPlayback(t *testing.T) {
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path == "/" {
 			return sourceFixtureResponse(request, 200, `<div class="hg-drama-card" data-track-id="1"><a href="/detail/1/">Fixture</a></div>`), nil
+		}
+		if request.URL.Path == "/ai-duanju/" {
+			return sourceFixtureResponse(request, 200, `<div class="hg-card-grid"><div class="hg-drama-card" data-track-id="1"><a href="/detail/1/"><h3 class="hg-drama-card__title">Fixture</h3></a></div></div>`), nil
 		}
 		if strings.HasPrefix(request.URL.Path, "/api/videos/category/") {
 			return sourceFixtureResponse(request, 200, `{"items":[{"id":"1","title":"Fixture"}]}`), nil
@@ -437,6 +513,9 @@ func TestHuangguoRootRetriesTransientNetworkFailureButNotAccessControl(t *testin
 
 // TestHuangguoRecoveryDoesNotRepeatSameRouteOrProbePublicationPage 验证「Huangguo Recovery Does Not Repeat Same Route Or Probe Publication Page」回归场景。
 func TestHuangguoRecoveryDoesNotRepeatSameRouteOrProbePublicationPage(t *testing.T) {
+	oldPublications := huangguoPublicationURLs
+	huangguoPublicationURLs = nil
+	defer func() { huangguoPublicationURLs = oldPublications }()
 	var calls atomic.Int32
 	d := sourceFixtureDownloader(t, func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
